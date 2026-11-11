@@ -1,0 +1,57 @@
+# PPT-Agent settings. Relative paths are relative to this file.
+
+[models]
+# Which local Ollama model does which job. Swap a name here to try another model.
+clerk   = "lfm3:1.7b-mxfp8"   # simple, fast jobs: privacy check, search queries, captions
+reader  = "ornith:latest"     # pulls facts out of each source
+lead    = "flint:latest"      # plans, researches, writes the slides and chart code
+eyes    = "qwen3.8:latest"    # sees images: checks pictures and finished slides
+checker = "ornith-1.5:35b"    # independent fact-checker (a different model from the writer)
+
+# These roles stay loaded. The other roles are big models, loaded one at a time so that two
+# of them never fill the Mac's memory together (that causes the swapping seen in the benchmark).
+resident = ["clerk", "reader"]
+
+[ollama]
+url = "http://127.0.0.1:11434"
+context = 32768      # tokens per conversation
+timeout = 900        # seconds per model reply
+
+[search]
+searxng = "http://127.0.0.1:8888"   # started with ./searxng.sh start
+
+[egress]
+# The only way the agent reaches the internet. These APIs may always be called:
+api_hosts = [
+  "api.openalex.org",          # scholarly works and citations
+  "api.crossref.org",          # DOI metadata
+  "export.arxiv.org",          # preprints
+  "www.ebi.ac.uk",             # Europe PMC (biomedical, open-access full text)
+  "eutils.ncbi.nlm.nih.gov",   # PubMed
+  "api.worldbank.org",         # development statistics
+  "ghoapi.azureedge.net",      # WHO Global Health Observatory
+  "en.wikipedia.org",          # background only, never cited as a source
+  "commons.wikimedia.org",     # free-licence images
+  "api.openverse.org",         # free-licence images
+  "images-api.nasa.gov",       # public-domain images
+]
+# Any other web page may be fetched only if its exact URL came back from a search or one of
+# the APIs above, so a model cannot invent a URL to send data somewhere.
+# These are never contacted (social media, forums, link shorteners, ad networks):
+blocked_hosts = [
+  "facebook.com", "instagram.com", "tiktok.com", "x.com", "twitter.com", "linkedin.com",
+  "pinterest.com", "reddit.com", "quora.com", "bit.ly", "t.co", "tinyurl.com", "doubleclick.net",
+]
+max_bytes = 15_000_000   # largest download accepted
+timeout = 20             # seconds per request
+# A common browser identity, so requests do not stand out; nothing in it identifies you.
+user_agent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15"
+
+[privacy]
+llm_check = true   # besides the fixed patterns, ask the clerk model to spot personal details
+on_pii = "ask"     # what to do when the topic contains personal details: ask | redact | stop
+
+[paths]
+output = "output"   # finished decks
+cache = "cache"     # downloaded pages (delete with: pptagent purge)
+logs = "logs"       # egress audit log

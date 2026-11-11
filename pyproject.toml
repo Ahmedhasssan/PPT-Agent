@@ -1,0 +1,23 @@
+[project]
+name = "pptagent"
+version = "0.1.0"
+description = "Local research agent that builds cited PowerPoint decks"
+requires-python = ">=3.12"
+dependencies = [
+    "httpx>=0.28.1",
+    "pydantic>=2.14.3",
+    "pymupdf>=2.1",
+    "trafilatura>=2.3.1",
+]
+
+[project.scripts]
+pptagent = "pptagent.cli:main"
+
+[build-system]
+requires = ["uv_build>=0.13.5,<0.14.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+]
