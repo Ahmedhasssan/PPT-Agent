@@ -21,3 +21,7 @@ build-backend = "uv_build"
 dev = [
     "pytest>=9.2.0",
 ]
+
+[tool.pytest.ini_options]
+# PyMuPDF's compiled bindings trigger a harmless Python warning on import
+filterwarnings = ["ignore:builtin type .* has no __module__ attribute:DeprecationWarning"]

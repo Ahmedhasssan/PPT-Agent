@@ -14,6 +14,7 @@ Use it like this:
 """
 from __future__ import annotations
 
+import time
 from dataclasses import dataclass, field
 from typing import TypeVar
 
@@ -55,6 +56,7 @@ class LLM:
         self.cfg = cfg
         self.http = httpx.Client(base_url=cfg.ollama.url, timeout=cfg.ollama.timeout, transport=transport)
         self.big_model_loaded: str | None = None
+        self.usage: dict[str, dict] = {}  # role -> calls, seconds, tokens, cut_off (see usage_lines)
 
     def model_for(self, role: str) -> str:
         if role not in self.cfg.models:
@@ -69,17 +71,17 @@ class LLM:
         schema:   a JSON schema the answer must follow
         tools:    tools the model may call (the caller runs them)
         think:    turn the model's thinking on or off (None = the model's default)
+        max_tokens: longest reply allowed (default: ollama.max_tokens in config.toml); a model
+                  that never stops is cut off here instead of running until the timeout
         """
         model = self.model_for(role)
         is_resident = role in self.cfg.resident
         if not is_resident:
             self._make_room_for(model)
 
-        options = {"num_ctx": self.cfg.ollama.context}
+        options = {"num_ctx": self.cfg.ollama.context, "num_predict": max_tokens or self.cfg.ollama.max_tokens}
         if temperature is not None:
             options["temperature"] = temperature
-        if max_tokens is not None:
-            options["num_predict"] = max_tokens
 
         body = {
             "model": model,
@@ -95,7 +97,9 @@ class LLM:
         if think is not None:
             body["think"] = think
 
+        started = time.time()
         data = self._post("/api/chat", body, model)
+        self._count(role, time.time() - started, data)
         answer = data.get("message", {})
         tool_calls = answer.get("tool_calls") or []
         message = {"role": "assistant", "content": answer.get("content", "")}
@@ -155,7 +159,23 @@ class LLM:
     def close(self) -> None:
         self.http.close()
 
+    def usage_lines(self) -> list[str]:
+        """e.g. "reader   ornith:latest    9.8 min   95 calls   41,203 tokens   2 cut off" """
+        lines = []
+        for role, u in sorted(self.usage.items(), key=lambda item: -item[1]["seconds"]):
+            cut = f"   {u['cut_off']} cut off" if u["cut_off"] else ""
+            lines.append(f"{role:<8} {self.model_for(role):<18} {u['seconds'] / 60:5.1f} min  {u['calls']:4d} calls"
+                         f"  {u['tokens']:8,d} tokens{cut}")
+        return lines
+
     # ---------------------------------------------------------------- helpers
+
+    def _count(self, role: str, seconds: float, data: dict) -> None:
+        u = self.usage.setdefault(role, {"calls": 0, "seconds": 0.0, "tokens": 0, "cut_off": 0})
+        u["calls"] += 1
+        u["seconds"] += seconds
+        u["tokens"] += data.get("eval_count", 0)
+        u["cut_off"] += data.get("done_reason") == "length"
 
     def _make_room_for(self, model: str) -> None:
         """Unload the big model that is loaded now, if it is a different one."""

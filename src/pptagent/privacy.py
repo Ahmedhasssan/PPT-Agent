@@ -3,8 +3,9 @@ Finds personal details in text, so they can be removed before anything leaves th
 
 Two layers:
   1. Patterns: always on and instant. See DETECTORS below.
-  2. The small "clerk" model: optional. It catches what patterns cannot, such as
-     "my patient Sara Malik". It may only flag text that really appears in the input.
+  2. A model (privacy.model_role in config.toml): optional. It catches what patterns cannot,
+     such as "notes from Hamza, who sits next to me". It may only flag text that really
+     appears in the input.
 
 Public figures, organisations, places and the research topic itself are not personal details.
 
@@ -170,7 +171,7 @@ class FlaggedItems(BaseModel):
     items: list[FlaggedItem]
 
 
-CLERK_PROMPT = """You protect the user's privacy. List the PRIVATE people and personal details in the text.
+MODEL_PROMPT = """You protect the user's privacy. List the PRIVATE people and personal details in the text.
 
 PRIVATE (list these): people the user knows personally or describes as a case (patients, family,
 friends, colleagues, clients, neighbours, the user themself), their home addresses, contact
@@ -186,6 +187,8 @@ Answer: {{"items": [{{"text": "Bilal", "kind": "name"}}]}}
 Text: How Satya Nadella changed Microsoft's cloud strategy.
 Answer: {{"items": []}}
 Text: Rosalind Franklin's X-ray images and the discovery of DNA's structure.
+Answer: {{"items": []}}
+Text: final-year engineering students and their lecturers
 Answer: {{"items": []}}
 
 Copy each item exactly as written in the text.
@@ -219,8 +222,8 @@ class PrivacyGuard:
         return Report(findings, redact(text, findings))
 
     def ask_model(self, text: str) -> list[Finding]:
-        answer = self.llm.structured("clerk", CLERK_PROMPT.format(text=text), FlaggedItems,
-                                     think=False, temperature=0)
+        answer = self.llm.structured(self.cfg.privacy.model_role, MODEL_PROMPT.format(text=text), FlaggedItems,
+                                     think=False, temperature=0, max_tokens=300)
         findings = []
         for item in answer.items:
             finding = locate(item, text)
@@ -234,6 +237,8 @@ def locate(item: FlaggedItem, text: str) -> Finding | None:
     needle = item.text.strip()
     if len(needle) < 3:
         return None
+    if not re.search(r"\b[A-Z]|\d", needle):
+        return None  # a lower-case phrase ("engineering students") describes a group, not a person
     start = text.lower().find(needle.lower())
     if start < 0:
         return None

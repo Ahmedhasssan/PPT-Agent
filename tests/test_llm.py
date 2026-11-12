@@ -47,3 +47,12 @@ def test_big_models_are_loaded_one_at_a_time(cfg):
 def test_visible_strips_thinking():
     assert visible("<think>hmm</think>\nAnswer") == "Answer"
     assert visible("partial <think>never closed") == "partial"
+
+
+def test_every_call_has_a_token_cap(cfg):
+    log = []
+    llm = LLM(cfg, transport=fake_ollama(["a", "b"], log))
+    llm.ask("clerk", "x")
+    llm.ask("clerk", "x", max_tokens=300)
+    caps = [e["options"]["num_predict"] for e in log if e["path"] == "/api/chat"]
+    assert caps == [cfg.ollama.max_tokens, 300]

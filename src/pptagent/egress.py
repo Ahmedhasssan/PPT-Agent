@@ -25,6 +25,7 @@ from __future__ import annotations
 import ipaddress
 import json
 import socket
+import threading
 import time
 from urllib.parse import urldefrag, urljoin, urlsplit
 
@@ -70,6 +71,8 @@ class Egress:
         self.audit_path = cfg.paths.logs / "egress.jsonl"
         self.resolve = resolver
         self.urls_from_results: set[str] = set()
+        self.lock = threading.Lock()
+        self.totals = {"requests": 0, "seconds": 0.0, "bytes": 0}  # for the end-of-run summary
         self.client = httpx.Client(
             headers={"User-Agent": self.settings.user_agent, "Accept-Language": "en", "DNT": "1"},
             timeout=self.settings.timeout,
@@ -149,6 +152,10 @@ class Egress:
             self.client.cookies.clear()  # never keep cookies between requests
             log["seconds"] = round(time.time() - started, 2)
             self._write_audit(log)
+            with self.lock:
+                self.totals["requests"] += 1
+                self.totals["seconds"] += log["seconds"]
+                self.totals["bytes"] += log.get("bytes", 0)
 
     def _fetch(self, url: str, params: dict, api: bool) -> httpx.Response:
         """Send the request, following redirects one hop at a time so that each hop is checked."""
@@ -184,9 +191,10 @@ class Egress:
                               request=response.request)
 
     def _write_audit(self, log: dict) -> None:
-        self.audit_path.parent.mkdir(parents=True, exist_ok=True)
-        with self.audit_path.open("a") as f:
-            f.write(json.dumps(log) + "\n")
+        with self.lock:  # several downloads may finish at the same moment
+            self.audit_path.parent.mkdir(parents=True, exist_ok=True)
+            with self.audit_path.open("a") as f:
+                f.write(json.dumps(log) + "\n")
 
     # ---------------------------------------------------------------- search
 

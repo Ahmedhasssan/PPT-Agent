@@ -3,7 +3,8 @@
 A local research agent that turns a topic into a cited PowerPoint deck. The AI models run on
 this Mac (Ollama); only cleaned-up search queries and source downloads go to the internet.
 
-Status: **M1 (foundation)** is done: settings, model access, privacy filter, network gate.
+Status: **M1 (foundation)** and **M2 (research with citations)** are done. M2 produces a cited
+fact sheet; slides come in M3.
 
 ## Setup
 
@@ -15,6 +16,8 @@ uv run pptagent check       # checks models, privacy filter and network rules
 ## Commands
 
 ```bash
+uv run pptagent research "topic" [--audience "..."] [--slides 12] [--style IEEE|APA|Harvard]
+                                      # plan + research -> output/<title>-<date>/factsheet.md
 uv run pptagent check                 # is everything ready?
 uv run pptagent privacy "some text"   # what the privacy filter finds, and what would be sent
 uv run pptagent audit                 # every request that has left this Mac
@@ -30,12 +33,32 @@ config.toml ──► config.py ──► cfg   (every other module receives cfg
                  llm.py       local models only (Ollama on localhost)
                    │            role -> model, one big model loaded at a time
                    ▼
-privacy.py ◄── uses the "clerk" model for what patterns miss
+privacy.py ◄── uses a model (privacy.model_role) for what patterns miss
    │            patterns for emails, phones, IDs, "my patient <Name>", ...
    ▼
 egress.py      the ONLY way to the internet
                  rules: https only · blocklist · allowed APIs or search-result URLs only
                         · public addresses only · personal details removed · audit log
+```
+
+### The research step (M2)
+
+```
+pptagent research "topic"
+  privacy check   cli.privacy_step       personal details? ask: remove / keep / stop
+  plan            plan.make_plan         lead model: title, audience, sections, 4-8 questions,
+                                         field -> citation style (IEEE / APA / Harvard)
+  for each question                      research.run_research
+    queries       research.write_queries clerk model: 2 web + 1 scholarly query
+    search        research.search_web    SearXNG (one query limited to the past year)
+                  research.search_papers OpenAlex, papers from the last 5 years
+    rank          sources.tier_for       1 journals/official, 2 academic, 3 news, 4 other
+    read          reading.read_web_source  readable text only, cached in cache/
+    facts         facts.extract_facts    reader model: claim + exact quote;
+                                         quotes not found word-for-word are dropped
+  gaps            research.review_coverage  lead model: up to 4 more searches
+  save            report.save_run        plan.json, sources.json, evidence.json, factsheet.md
+                  citations.reference    reference list in the chosen style
 ```
 
 | File | Read it to learn |
@@ -45,6 +68,13 @@ egress.py      the ONLY way to the internet
 | `src/pptagent/privacy.py` | each personal-detail pattern, with an example of what it catches |
 | `src/pptagent/egress.py` | the five network rules, in the order they are checked |
 | `src/pptagent/llm.py` | how a role becomes a model call, and how structured answers are checked |
+| `src/pptagent/plan.py` | what the plan contains, and the field -> citation style rule |
+| `src/pptagent/sources.py` | the trust tiers and which sites are in each |
+| `src/pptagent/research.py` | the research loop, step by step |
+| `src/pptagent/reading.py` | how a page or PDF becomes clean text |
+| `src/pptagent/facts.py` | how facts are extracted and why each needs an exact quote |
+| `src/pptagent/citations.py` | IEEE, APA and Harvard formatting |
+| `src/pptagent/report.py` | what goes into each output file |
 | `src/pptagent/cli.py` | the commands above |
 | `tests/` | what each guarantee is tested against |
 
@@ -52,8 +82,8 @@ egress.py      the ONLY way to the internet
 
 | Role | Model | Job |
 |---|---|---|
-| clerk | lfm3:1.7b | privacy check, search queries, captions (stays loaded) |
-| reader | ornith | pulls facts out of each source (stays loaded) |
+| clerk | lfm3:1.7b | search queries, captions (stays loaded) |
+| reader | ornith | pulls facts out of each source; privacy check (stays loaded) |
 | lead | flint | plans, researches, writes slides and chart code |
 | eyes | qwen3.8 | checks images and finished slides (vision) |
 | checker | ornith-1.5:35b | independent fact-check |

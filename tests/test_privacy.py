@@ -61,7 +61,6 @@ class FakeLLM:
         self.items = items
 
     def structured(self, role, prompt, cls, **kw):
-        assert role == "clerk"
         return cls.model_validate({"items": self.items})
 
 
@@ -76,3 +75,8 @@ def test_llm_findings_must_appear_in_text(cfg):
 def test_llm_check_can_be_skipped(cfg):
     guard = PrivacyGuard(cfg, FakeLLM([{"text": "Hamza", "kind": "name"}]))
     assert guard.check("notes from Hamza, who sits next to me", use_llm=False).clean
+
+
+def test_model_findings_that_describe_groups_are_ignored(cfg):
+    guard = PrivacyGuard(cfg, FakeLLM([{"text": "engineering students", "kind": "group"}]))
+    assert guard.check("for engineering students", use_llm=True).clean

@@ -34,6 +34,7 @@ class OllamaSettings:
     url: str
     context: int
     timeout: float
+    max_tokens: int
 
 
 @dataclass(frozen=True)
@@ -53,6 +54,7 @@ class EgressSettings:
 @dataclass(frozen=True)
 class PrivacySettings:
     llm_check: bool
+    model_role: str
     on_pii: str
 
 
@@ -105,6 +107,7 @@ def _build(raw: dict, folder: Path) -> Config:
             url=ollama["url"].rstrip("/"),
             context=int(ollama["context"]),
             timeout=float(ollama["timeout"]),
+            max_tokens=int(ollama.get("max_tokens", 8192)),
         ),
         search=SearchSettings(searxng=raw["search"]["searxng"].rstrip("/")),
         egress=EgressSettings(
@@ -114,7 +117,11 @@ def _build(raw: dict, folder: Path) -> Config:
             timeout=float(egress["timeout"]),
             user_agent=egress["user_agent"],
         ),
-        privacy=PrivacySettings(llm_check=bool(privacy["llm_check"]), on_pii=privacy["on_pii"]),
+        privacy=PrivacySettings(
+            llm_check=bool(privacy["llm_check"]),
+            model_role=privacy.get("model_role", "clerk"),
+            on_pii=privacy["on_pii"],
+        ),
         paths=Paths(
             output=folder / paths["output"],
             cache=folder / paths["cache"],
@@ -127,5 +134,7 @@ def _validate(cfg: Config, path: Path) -> None:
     for role in cfg.resident:
         if role not in ROLES:
             raise ConfigError(f"{path}: unknown role {role!r} in models.resident (roles: {ROLES})")
+    if cfg.privacy.model_role not in ROLES:
+        raise ConfigError(f"{path}: privacy.model_role must be one of {ROLES}")
     if cfg.privacy.on_pii not in PII_ACTIONS:
         raise ConfigError(f"{path}: privacy.on_pii must be one of {PII_ACTIONS}")
