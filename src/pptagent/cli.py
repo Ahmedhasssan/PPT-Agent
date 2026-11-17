@@ -1,8 +1,10 @@
 """
 The pptagent command.
 
-  uv run pptagent research "topic" [--audience ...] [--slides N] [--style IEEE|APA|Harvard]
-                                         # plan + research -> a cited fact sheet in output/
+  uv run pptagent make "topic" [--audience ...] [--slides N] [--style IEEE|APA|Harvard]
+                                         # research + write + build -> deck.pptx in output/
+  uv run pptagent research "topic" [same options]   # research only -> a cited fact sheet
+  uv run pptagent build <run folder> [--rewrite]    # deck.pptx from earlier research
   uv run pptagent check                  # is everything ready? (models, privacy filter, network)
   uv run pptagent privacy "some text"    # what the privacy filter finds and how it would send it
   uv run pptagent audit [-n 20]          # the last requests that left this Mac
@@ -16,6 +18,7 @@ import re
 import shutil
 import sys
 import time
+from pathlib import Path
 
 import httpx
 
@@ -26,6 +29,9 @@ from .plan import STYLES, make_plan
 from .privacy import PrivacyGuard
 from .report import save_run
 from .research import coverage_summary, run_research
+from .builder import build_deck
+from .slides import check_citations
+from .writer import load_deck, load_research, save_deck, write_deck
 
 # What each role needs its model to support
 REQUIRED = {
@@ -163,14 +169,26 @@ def check_network(cfg, live: bool) -> int:
 def cmd_research(cfg, args) -> int:
     started = time.time()
     llm = LLM(cfg)
+    folder = research_topic(cfg, llm, args)
+    if folder is None:
+        return 1
+    print_time_spent(llm, started)
+    print(f"\nFact sheet: {folder / 'factsheet.md'}")
+    llm.close()
+    return 0
+
+
+def research_topic(cfg, llm, args) -> Path | None:
+    """Privacy check, plan and research for args.topic. Returns the run folder with plan.json,
+    sources.json, evidence.json and factsheet.md, or None if the privacy step stopped it."""
     topic = privacy_step(cfg, llm, args.topic)
     if topic is None:
-        return 1
+        return None
     audience = None
     if args.audience:
         audience = privacy_step(cfg, llm, args.audience)
         if audience is None:
-            return 1
+            return None
 
     print("\nPlanning ...")
     plan = make_plan(llm, topic, audience=audience, slides=args.slides, style=args.style)
@@ -182,23 +200,72 @@ def cmd_research(cfg, args) -> int:
     egress = Egress(cfg)
     library = run_research(llm, egress, plan, cfg.paths.cache)
     egress.close()
-    network = egress.totals
 
     folder = cfg.paths.output / f"{slug(plan.title)}-{time.strftime('%Y%m%d-%H%M')}"
-    factsheet = save_run(folder, plan, library)
-
-    minutes = (time.time() - started) / 60
-    print(f"\nDone in {minutes:.1f} min: {len(library.facts)} facts from {len(library.sources)} sources")
+    save_run(folder, plan, library)
+    network = egress.totals
+    print(f"\nResearch: {len(library.facts)} facts from {len(library.sources)} sources")
     for line in coverage_summary(plan, library):
         print(f"  {line}")
-    print("\nTime spent")
+    print(f"  network: {network['requests']} requests, {network['seconds'] / 60:.1f} min (several run at once), "
+          f"{network['bytes'] / 1e6:.0f} MB")
+    return folder
+
+
+def print_time_spent(llm, started: float) -> None:
+    """Total time, then each model's share (from llm.usage_lines)."""
+    print(f"\nDone in {(time.time() - started) / 60:.1f} min")
     for line in llm.usage_lines():
         print(f"  {line}")
-    print(f"  network  {network['requests']} requests, {network['seconds'] / 60:.1f} min (several run at once), "
-          f"{network['bytes'] / 1e6:.0f} MB")
-    print(f"\nFact sheet: {factsheet}")
+
+
+def cmd_build(cfg, args) -> int:
+    folder = Path(args.folder).expanduser().resolve()
+    if not (folder / "plan.json").exists():
+        sys.exit(f"{folder} is not a research run (no plan.json); run `pptagent research` first")
+    started = time.time()
+    llm = LLM(cfg)
+    deck = write_and_build(cfg, llm, folder, rewrite=args.rewrite)
+    print_time_spent(llm, started)
     llm.close()
+    if deck is None:
+        return 1
+    print(f"\nDeck: {deck}")
     return 0
+
+
+def cmd_make(cfg, args) -> int:
+    started = time.time()
+    llm = LLM(cfg)
+    folder = research_topic(cfg, llm, args)
+    deck = write_and_build(cfg, llm, folder) if folder else None
+    print_time_spent(llm, started)
+    llm.close()
+    if deck is None:
+        return 1
+    print(f"\nDeck: {deck}")
+    print(f"Fact sheet: {folder / 'factsheet.md'}")
+    return 0
+
+
+def write_and_build(cfg, llm, folder: Path, rewrite: bool = False) -> Path | None:
+    """deck.pptx for a research run. Reuses deck.json if it exists (unless rewrite), else writes it."""
+    plan, facts, sources = load_research(folder)
+    deck = None if rewrite else load_deck(folder)
+    if deck is None:
+        print("\nWriting slides ...")
+        deck = write_deck(llm, plan, facts, sources)
+        save_deck(deck, folder)
+    else:
+        print("\nUsing the existing deck.json (add --rewrite to write the slides again)")
+
+    problems = check_citations(deck, facts)
+    if problems:
+        print("\nNot built: the citations have problems")
+        for problem in problems:
+            print(f"  {problem}")
+        return None
+    return build_deck(deck, facts, sources, folder / "deck.pptx")
 
 
 def privacy_step(cfg, llm, text: str) -> str | None:
@@ -282,16 +349,28 @@ def cmd_purge(cfg, args) -> int:
 
 # ---------------------------------------------------------------- entry point
 
+def add_topic_options(parser) -> None:
+    """The options `make` and `research` share."""
+    parser.add_argument("topic")
+    parser.add_argument("--audience", help="who the deck is for (default: the model decides)")
+    parser.add_argument("--slides", type=int, help="number of slides (default: the model decides, 8-15)")
+    parser.add_argument("--style", choices=STYLES, help="citation style (default: chosen from the topic's field)")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(prog="pptagent", description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parser.add_subparsers(dest="command", required=True)
 
+    make = commands.add_parser("make", help="research a topic and build the deck, in one go")
+    add_topic_options(make)
+
     research = commands.add_parser("research", help="plan and research a topic into a cited fact sheet")
-    research.add_argument("topic")
-    research.add_argument("--audience", help="who the deck is for (default: the model decides)")
-    research.add_argument("--slides", type=int, help="number of slides (default: the model decides, 8-15)")
-    research.add_argument("--style", choices=STYLES, help="citation style (default: chosen from the topic's field)")
+    add_topic_options(research)
+
+    build = commands.add_parser("build", help="make deck.pptx from a research run folder")
+    build.add_argument("folder", help="a folder in output/ made by `research` or `make`")
+    build.add_argument("--rewrite", action="store_true", help="write the slides again, even if deck.json exists")
 
     check = commands.add_parser("check", help="check models, privacy filter and network rules")
     check.add_argument("--offline", action="store_true", help="skip the live internet requests")
@@ -314,6 +393,6 @@ def main() -> None:
     except config.ConfigError as e:
         sys.exit(f"config error: {e}")
 
-    handlers = {"research": cmd_research, "check": cmd_check, "privacy": cmd_privacy,
+    handlers = {"make": cmd_make, "research": cmd_research, "build": cmd_build, "check": cmd_check, "privacy": cmd_privacy,
                 "audit": cmd_audit, "purge": cmd_purge}
     sys.exit(handlers[args.command](cfg, args))

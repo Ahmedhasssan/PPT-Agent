@@ -52,7 +52,7 @@ SECTION_PROMPT = """You are writing slides for a research presentation.
 Deck: "{deck_title}", for {audience}.
 This section: "{section_title}". Its purpose: {purpose}
 Write {low} to {high} slides for this section.
-
+{earlier}
 Use ONLY these facts. Each line is: fact id | year | source trust (tier 1 is best) | fact
 {facts}
 
@@ -102,7 +102,7 @@ def fact_lines(facts: list[Fact], sources: dict[str, Source]) -> str:
 
 
 def write_section(llm, plan: DeckPlan, section: Section, facts: dict[str, Fact], sources: dict[str, Source],
-                  low: int, high: int, log=print) -> list[Slide]:
+                  low: int, high: int, log=print, earlier: list[Slide] | None = None) -> list[Slide]:
     """The content slides for one section. Each slide is checked on its own; broken ones get one
     chance to be fixed, and whichever answer has more good slides is kept."""
     shown = section_facts(section, list(facts.values()), sources)
@@ -110,7 +110,8 @@ def write_section(llm, plan: DeckPlan, section: Section, facts: dict[str, Fact],
         log(f"    no facts for {section.title!r}; section left out")
         return []
     prompt = SECTION_PROMPT.format(deck_title=plan.title, audience=plan.audience, section_title=section.title,
-                                   purpose=section.purpose, low=low, high=high, facts=fact_lines(shown, sources))
+                                   purpose=section.purpose, low=low, high=high, facts=fact_lines(shown, sources),
+                                   earlier=already_said(earlier or []))
     best = checked_answer(llm, prompt, facts, low)
     if best.problems:  # one repair round, with the exact problems shown
         log(f"    {len(best.problems)} problem(s); asking for a fix")
@@ -125,6 +126,13 @@ def write_section(llm, plan: DeckPlan, section: Section, facts: dict[str, Fact],
         extra = [slide.title for slide in best.slides[high:]]
         log(f"    {len(extra)} slide(s) over this section's limit of {high}, left out: {extra}")
     return best.slides[:high]
+
+
+def already_said(earlier: list[Slide]) -> str:
+    """The slides written for earlier sections, so this section does not repeat their findings."""
+    if not earlier:
+        return ""
+    return "\nAlready said on earlier slides; do not repeat these findings:\n" + outline_of(earlier) + "\n"
 
 
 def rescue_kind(item: dict) -> dict:
@@ -276,7 +284,7 @@ def write_deck(llm, plan: DeckPlan, facts: dict[str, Fact], sources: dict[str, S
     body, content, covered = [], [], []
     for section, (low, high) in zip(plan.sections, budget):
         log(f"\n{section.title}: asking for {low}-{high} slide(s)")
-        slides = write_section(llm, plan, section, facts, sources, low, high, log)
+        slides = write_section(llm, plan, section, facts, sources, low, high, log, earlier=content)
         if not slides:
             continue
         covered.append(section.title)
@@ -321,3 +329,9 @@ def save_deck(deck: Deck, folder: Path) -> Path:
     path = folder / "deck.json"
     path.write_text(deck.model_dump_json(indent=2))
     return path
+
+
+def load_deck(folder: Path) -> Deck | None:
+    """deck.json from an earlier run, or None if there is none yet."""
+    path = folder / "deck.json"
+    return Deck.model_validate_json(path.read_text()) if path.exists() else None

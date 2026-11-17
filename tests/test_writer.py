@@ -284,3 +284,10 @@ def test_a_section_never_has_more_slides_than_its_limit():
     slides = write_section(llm, PLAN, PLAN.sections[0], FACTS, SOURCES, 1, 1, log=messages.append)
     assert [s.title for s in slides] == ["First"]          # the model's own order is kept
     assert any("over this section's limit of 1" in m and "Third" in m for m in messages)
+
+
+def test_later_sections_are_told_what_was_already_said():
+    llm = FakeLLM(numbers_slide("17.8%"), {"slides": [good_bullets("Other finding")]}, closing_answer())
+    write_deck(llm, PLAN.model_copy(update={"slide_count": 5}), FACTS, SOURCES, log=lambda m: None)
+    assert "do not repeat" not in llm.prompts[0]                                  # first section: nothing yet
+    assert "do not repeat these findings" in llm.prompts[1] and "17.8%: weight loss [F2]" in llm.prompts[1]

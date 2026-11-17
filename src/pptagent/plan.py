@@ -69,7 +69,8 @@ Today's date: {today}
 
 Write:
 - a clear title;
-- the audience (use the one given, or the most likely one);
+- the audience: a short phrase of at most 8 words, with no explanation (use the one given,
+  or the most likely one), e.g. "business and HR leaders";
 - the domain: science_engineering, health_social or business_humanities;
 - {slides_rule};
 - 2 to 8 sections that tell a logical story;

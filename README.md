@@ -3,8 +3,8 @@
 A local research agent that turns a topic into a cited PowerPoint deck. The AI models run on
 this Mac (Ollama); only cleaned-up search queries and source downloads go to the internet.
 
-Status: **M1 (foundation)** and **M2 (research with citations)** are done. M2 produces a cited
-fact sheet; slides come in M3.
+Status: **M1** (foundation), **M2** (research with citations) and **M3** (slides and .pptx) are
+done. `pptagent make "topic"` goes from a topic to a cited deck in about 8 minutes.
 
 ## Setup
 
@@ -16,8 +16,10 @@ uv run pptagent check       # checks models, privacy filter and network rules
 ## Commands
 
 ```bash
-uv run pptagent research "topic" [--audience "..."] [--slides 12] [--style IEEE|APA|Harvard]
-                                      # plan + research -> output/<title>-<date>/factsheet.md
+uv run pptagent make "topic" [--audience "..."] [--slides 12] [--style IEEE|APA|Harvard]
+                                      # research + write + build -> output/<title>-<date>/deck.pptx
+uv run pptagent research "topic" [same options]   # research only -> factsheet.md
+uv run pptagent build <run folder> [--rewrite]    # deck.pptx from earlier research (deck.json is reused)
 uv run pptagent check                 # is everything ready?
 uv run pptagent privacy "some text"   # what the privacy filter finds, and what would be sent
 uv run pptagent audit                 # every request that has left this Mac
