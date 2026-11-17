@@ -19,6 +19,11 @@ CHUNK = 9000      # characters of source text the reader sees at once
 MAX_CHUNKS = 3    # long documents: only the first three chunks are read
 MIN_QUOTE = 25    # characters; shorter quotes are too thin to prove anything
 
+# Ways a model says "nothing here" while filling in a fact ("The text does not provide ...")
+NOT_A_FACT = re.compile(r"\b(text|article|source|study|passage) (does not|doesn't|did not) "
+                        r"|\bnot (mentioned|stated|specified|provided|reported|discussed)\b"
+                        r"|\bno (information|data|details) (is |are |was |were )?(given|provided|available)", re.I)
+
 
 class Fact(BaseModel):
     id: str = ""        # "F1", "F2", ...
@@ -67,10 +72,15 @@ def extract_facts(llm, source: Source, questions: list[Question]) -> list[Fact]:
         prompt = READER_PROMPT.format(questions=question_list, title=source.title, text=chunk)
         answer = llm.structured("reader", prompt, FoundFacts, think=False, temperature=0, max_tokens=3000)
         for found in answer.facts:
-            if found.question_id in known_ids and quote_is_in(found.quote, chunk):
+            if found.question_id in known_ids and quote_is_in(found.quote, chunk) and is_a_finding(found.claim):
                 facts.append(Fact(question_id=found.question_id, source_id=source.id,
                                   claim=found.claim.strip(), quote=found.quote.strip()))
     return facts
+
+
+def is_a_finding(claim: str) -> bool:
+    """False for "claims" that only say the text lacks something ("The text does not provide ...")."""
+    return not NOT_A_FACT.search(claim)
 
 
 def normalise(text: str) -> str:
