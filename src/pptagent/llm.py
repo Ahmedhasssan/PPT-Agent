@@ -55,8 +55,26 @@ def with_shape_described(messages: list[dict], schema: dict) -> list[dict]:
     """The same messages, with the JSON shape spelled out at the end of the last one."""
     last = dict(messages[-1])
     last["content"] = (f"{last['content']}\n\nAnswer with only a JSON object (no other text) that fits "
-                       f"this JSON schema:\n{json.dumps(schema)}")
+                       f"this JSON schema:\n{json.dumps(without_labels(schema))}")
     return messages[:-1] + [last]
+
+
+def without_labels(schema):
+    """The schema without pydantic's "title" labels ("NewTitle", "Slide", ...): a model reading the
+    schema as text may copy such a label as its answer. Fields that are *named* title are kept."""
+    if isinstance(schema, list):
+        return [without_labels(item) for item in schema]
+    if not isinstance(schema, dict):
+        return schema
+    cleaned = {}
+    for key, value in schema.items():
+        if key == "title" and isinstance(value, str):
+            continue                                   # a label, not a field
+        if key == "properties":
+            cleaned[key] = {name: without_labels(field) for name, field in value.items()}
+        else:
+            cleaned[key] = without_labels(value)
+    return cleaned
 
 
 def json_part(text: str) -> str:

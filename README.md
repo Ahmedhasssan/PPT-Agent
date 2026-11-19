@@ -4,8 +4,8 @@ A local research agent that turns a topic into a cited PowerPoint deck. The AI m
 this Mac (Ollama); only cleaned-up search queries and source downloads go to the internet.
 
 Status: **M1** (foundation), **M2** (research with citations), **M3** (slides and .pptx) and
-**M4** (charts, diagrams, licensed photos) and **M5** (labelled AI illustrations, picture
-editing) are done. `pptagent make "topic"` goes from a topic to a cited deck in about 8 minutes.
+**M4** (charts, diagrams, licensed photos), **M5** (labelled AI illustrations, picture
+editing) and **M6** (independent fact-check, visual review, review.md) are done. `pptagent make "topic"` goes from a topic to a cited deck in about 8 minutes.
 
 ## Setup
 
@@ -22,6 +22,7 @@ uv run pptagent make "topic" [--audience "..."] [--slides 12] [--style IEEE|APA|
                                       # research + write + build -> output/<title>-<date>/deck.pptx
 uv run pptagent research "topic" [same options]   # research only -> factsheet.md
 uv run pptagent build <run folder> [--rewrite]    # deck.pptx from earlier research (deck.json is reused)
+                                      # make and build fact-check and review the slides; --no-review skips that
 uv run pptagent check                 # is everything ready?
 uv run pptagent privacy "some text"   # what the privacy filter finds, and what would be sent
 uv run pptagent audit                 # every request that has left this Mac
@@ -88,6 +89,8 @@ pptagent research "topic"
 | `src/pptagent/images.py` | finding free-licence photos, checking them, removing hidden data |
 | `src/pptagent/illustrations.py` | AI illustrations made locally, checked for text, always labelled |
 | `src/pptagent/editing.py` | cropping pictures to fill their space |
+| `src/pptagent/factcheck.py` | the independent fact-check of every claim, and how fixes are made |
+| `src/pptagent/review.py` | rendering slides (PowerPoint, or Keynote), the visual review, review.md |
 | `src/pptagent/cli.py` | the commands above |
 | `tests/` | what each guarantee is tested against |
 

@@ -104,3 +104,12 @@ def test_a_stalled_reply_becomes_an_error(cfg):
     llm = LLM(cfg, transport=httpx.MockTransport(stall))
     with pytest.raises(LLMError, match="did not answer within 5 s"):
         llm.chat("clerk", [{"role": "user", "content": "x"}], timeout=5)
+
+
+
+def test_schema_labels_are_dropped_but_title_fields_kept():
+    from pptagent.llm import without_labels
+    schema = {"title": "NewTitle", "type": "object",
+              "properties": {"title": {"title": "Title", "type": "string"}}, "required": ["title"]}
+    assert without_labels(schema) == {"type": "object", "properties": {"title": {"type": "string"}},
+                                      "required": ["title"]}

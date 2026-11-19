@@ -31,7 +31,9 @@ from .report import save_run
 from .research import coverage_summary, run_research
 from .builder import build_deck
 from .slides import check_citations
+from .factcheck import fact_check
 from .images import find_images
+from .review import visual_review, write_report
 from .writer import load_deck, load_research, save_deck, write_deck
 
 # What each role needs its model to support
@@ -226,7 +228,7 @@ def cmd_build(cfg, args) -> int:
         sys.exit(f"{folder} is not a research run (no plan.json); run `pptagent research` first")
     started = time.time()
     llm = LLM(cfg)
-    deck = write_and_build(cfg, llm, folder, rewrite=args.rewrite)
+    deck = write_and_build(cfg, llm, folder, rewrite=args.rewrite, review=not args.no_review)
     print_time_spent(llm, started)
     llm.close()
     if deck is None:
@@ -239,7 +241,7 @@ def cmd_make(cfg, args) -> int:
     started = time.time()
     llm = LLM(cfg)
     folder = research_topic(cfg, llm, args)
-    deck = write_and_build(cfg, llm, folder) if folder else None
+    deck = write_and_build(cfg, llm, folder, review=not args.no_review) if folder else None
     print_time_spent(llm, started)
     llm.close()
     if deck is None:
@@ -249,8 +251,9 @@ def cmd_make(cfg, args) -> int:
     return 0
 
 
-def write_and_build(cfg, llm, folder: Path, rewrite: bool = False) -> Path | None:
-    """deck.pptx for a research run. Reuses deck.json if it exists (unless rewrite), else writes it."""
+def write_and_build(cfg, llm, folder: Path, rewrite: bool = False, review: bool = True) -> Path | None:
+    """deck.pptx for a research run. Reuses deck.json if it exists (unless rewrite), else writes it.
+    With review: fact-check before building, look at the built slides after, write review.md."""
     plan, facts, sources = load_research(folder)
     deck = None if rewrite else load_deck(folder)
     if deck is None:
@@ -268,13 +271,32 @@ def write_and_build(cfg, llm, folder: Path, rewrite: bool = False) -> Path | Non
         egress.close()
         save_deck(deck, folder)
 
+    fact_findings = []
+    if review:
+        print("\nFact-checking ...")
+        checked = fact_check(llm, deck, facts)
+        deck, fact_findings = checked.deck, checked.findings
+        print(f"  {len(fact_findings)} claim(s) flagged; details in review.md")
+        save_deck(deck, folder)
+
     problems = check_citations(deck, facts)
     if problems:
         print("\nNot built: the citations have problems")
         for problem in problems:
             print(f"  {problem}")
         return None
-    return build_deck(deck, facts, sources, folder / "deck.pptx")
+    path = build_deck(deck, facts, sources, folder / "deck.pptx")
+
+    if review:
+        print("\nReviewing the slides ...")
+        reviewed, visual, ran = visual_review(llm, deck, path, folder)
+        if reviewed != deck:
+            deck = reviewed
+            save_deck(deck, folder)
+            path = build_deck(deck, facts, sources, folder / "deck.pptx")
+        report = write_report(folder, deck, fact_findings, visual, ran, cfg.models)
+        print(f"  review: {report}")
+    return path
 
 
 def privacy_step(cfg, llm, text: str) -> str | None:
@@ -373,6 +395,7 @@ def main() -> None:
 
     make = commands.add_parser("make", help="research a topic and build the deck, in one go")
     add_topic_options(make)
+    make.add_argument("--no-review", action="store_true", help="skip the fact-check and the visual review")
 
     research = commands.add_parser("research", help="plan and research a topic into a cited fact sheet")
     add_topic_options(research)
@@ -380,6 +403,7 @@ def main() -> None:
     build = commands.add_parser("build", help="make deck.pptx from a research run folder")
     build.add_argument("folder", help="a folder in output/ made by `research` or `make`")
     build.add_argument("--rewrite", action="store_true", help="write the slides again, even if deck.json exists")
+    build.add_argument("--no-review", action="store_true", help="skip the fact-check and the visual review")
 
     check = commands.add_parser("check", help="check models, privacy filter and network rules")
     check.add_argument("--offline", action="store_true", help="skip the live internet requests")
