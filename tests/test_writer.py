@@ -291,3 +291,26 @@ def test_later_sections_are_told_what_was_already_said():
     write_deck(llm, PLAN.model_copy(update={"slide_count": 5}), FACTS, SOURCES, log=lambda m: None)
     assert "do not repeat" not in llm.prompts[0]                                  # first section: nothing yet
     assert "do not repeat these findings" in llm.prompts[1] and "17.8%: weight loss [F2]" in llm.prompts[1]
+
+
+
+def test_trimming_cuts_bullet_slides_first():
+    from pptagent.writer import trim
+    chart = Slide(kind="chart", title="C", chart={"type": "column", "unit": "%", "points": [
+        {"label": "a", "value": 1, "fact_id": "F1"}, {"label": "b", "value": 2, "fact_id": "F1"}]})
+    one, two = Slide(**good_bullets("B1")), Slide(**good_bullets("B2"))
+    assert [s.title for s in trim([one, chart, two], 1)] == ["C"]
+    assert [s.title for s in trim([one, chart, two], 2)] == ["B1", "C"]
+
+
+
+def test_suggested_visuals():
+    from pptagent.writer import suggest_visual
+    process = PLAN.sections[0].model_copy(update={"title": "How trials were implemented"})
+    plain = PLAN.sections[0].model_copy(update={"title": "Context", "purpose": "set the scene"})
+    figures = [Fact(id=f"F{i}", question_id="Q1", source_id="S1", claim=f"Revenue rose {i}%", quote="q") for i in range(3)]
+    assert suggest_visual(process, [], []) == "diagram"
+    assert suggest_visual(plain, figures, []) == "image"                   # the first section sets the scene
+    assert suggest_visual(plain, figures, ["image"]) == "chart"
+    assert suggest_visual(plain, figures, ["image", "chart"]) == "key_numbers"   # not two charts in a row
+    assert suggest_visual(plain, [], ["image"]) == ""                      # nothing to show: writer's choice

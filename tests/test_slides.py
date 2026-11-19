@@ -103,7 +103,8 @@ def test_a_number_not_in_its_quote_is_reported():
 @pytest.mark.parametrize("value, quote, ok", [
     ("18%", "lost 18% of body weight.", True),
     ("1,200", "about 1200 people", True),
-    ("1 in 8", "one in 8 adults", False),        # every number must be there, words do not count
+    ("1 in 8", "one in 8 adults", True),         # number words count ("one" = 1)
+    ("1 in 8", "one in 9 adults", False),        # but every number must be there
     ("18%", "lost 17.8% of body weight", False),  # rounding is not allowed
     ("18%", "mean loss was 18.0% at 72 weeks", True),  # the same number, written differently
     ("18%", "at week 18, weight fell 12%", True),  # the digits are present (the writer must still pick sensibly)
@@ -156,3 +157,76 @@ def test_moved_ids_are_added_once():
 
 def test_fact_ids_in_the_middle_are_still_rejected():
     reject(Bullet, text="Weight fell (F2) in men but not in women", fact_ids=["F2"])
+
+
+
+# ---------------------------------------------------------------- charts
+
+def chart_slide(chart_type="column", **point_extra):
+    return {"kind": "chart", "title": "Weight loss by drug", "chart": {"type": chart_type, "unit": "%", "points": [
+        {"label": "Semaglutide", "value": 12, "fact_id": "F2", **point_extra},
+        {"label": "Tirzepatide", "value": 18, "fact_id": "F1", **point_extra}]}}
+
+
+def test_a_chart_slide_needs_a_chart_with_2_to_8_points():
+    Slide(**chart_slide())
+    reject(Slide, kind="chart", title="No chart")
+    one_point = chart_slide(); one_point["chart"]["points"] = one_point["chart"]["points"][:1]
+    reject(Slide, **one_point)
+
+
+def test_range_charts_need_both_ends():
+    reject(Slide, **chart_slide("range"))
+    Slide(**chart_slide("range", low=10, high=20))
+
+
+def test_chart_fact_ids_are_cited():
+    assert fact_ids_on(Slide(**chart_slide())) == ["F2", "F1"]
+
+
+def test_chart_values_must_appear_in_their_quotes():
+    assert check_citations(deck(chart_slide()), FACTS) == []
+    wrong = chart_slide(); wrong["chart"]["points"][1]["value"] = 21
+    problems = check_citations(deck(wrong), FACTS)
+    assert len(problems) == 1 and "chart value 21 for 'Tirzepatide'" in problems[0]
+
+
+def test_number_text_never_uses_scientific_notation():
+    from pptagent.slides import number_text
+    assert [number_text(n) for n in (71.7, 12.0, 71700000000.0, 0.8)] == ["71.7", "12", "71700000000", "0.8"]
+
+
+
+# ---------------------------------------------------------------- diagrams and images
+
+def diagram_slide(nodes=3):
+    return {"kind": "diagram", "title": "How a trial runs", "diagram": {"type": "steps", "nodes": [
+        {"label": f"Step {i}", "fact_ids": ["F1"] if i == 1 else []} for i in range(1, nodes + 1)]}}
+
+
+def test_diagram_slides_need_3_to_7_boxes():
+    Slide(**diagram_slide(3))
+    reject(Slide, **diagram_slide(2))
+    reject(Slide, **diagram_slide(8))
+    reject(Slide, kind="diagram", title="No diagram")
+
+
+def test_diagram_text_is_short_and_cited_boxes_count():
+    long = diagram_slide(); long["diagram"]["nodes"][0]["label"] = "one two three four five six seven"
+    reject(Slide, **long)
+    assert fact_ids_on(Slide(**diagram_slide())) == ["F1"]
+
+
+def test_image_slides_need_a_request_and_cited_points():
+    image = {"query": "insulin pen injection", "caption": "A weekly GLP-1 pen"}
+    Slide(kind="image", title="How it is taken", image=image)
+    Slide(kind="image", title="How it is taken", image=image, bullets=[point("Weekly injection", "F1")])
+    reject(Slide, kind="image", title="No image")
+    reject(Slide, kind="image", title="Uncited", image=image, bullets=[point("No source")])
+    reject(Slide, kind="image", title="Long caption", image={"query": "pen", "caption": " ".join(["w"] * 16)})
+
+
+
+def test_number_words_count_as_numbers():
+    assert numbers_match("17", "Seventeen states include anti-obesity medications")
+    assert numbers_match("9", "nine states") and not numbers_match("8", "nine states")

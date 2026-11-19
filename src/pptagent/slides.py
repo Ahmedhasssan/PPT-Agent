@@ -11,6 +11,7 @@ import re
 from typing import Literal
 
 from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic.json_schema import SkipJsonSchema
 
 from .facts import Fact
 
@@ -18,6 +19,11 @@ MAX_BULLET_WORDS = 22
 MAX_NUMBER_CHARS = 14
 MAX_LABEL_WORDS = 10
 MAX_TITLE_WORDS = 12
+MAX_POINTS = 8          # bars or points on one chart
+MAX_POINT_LABEL_WORDS = 6
+MAX_NODE_WORDS = 6
+MAX_DETAIL_WORDS = 12
+MAX_CAPTION_WORDS = 15
 
 # "approximately 30%" -> "~30%" ("nearly" and "almost" mean just under, so they are not shortened)
 APPROXIMATELY = re.compile(r"^(approximately|approx\.?|about|around|roughly)\s+", re.I)
@@ -28,7 +34,8 @@ FACT_ID_IN_TEXT = re.compile(r"\bF\d+\b(?! score)|\bfact ids?\b", re.I)
 # fact ids at the end of a point: " (F174).", ". F162", " [F2, F7]", ". Fact IDs: F168"
 TRAILING_FACT_IDS = re.compile(r"[\s.;,]*[(\[]?\s*(fact ids?:?\s*)?(F\d+(\s*,\s*F\d+)*)\s*[)\]]?\s*\.?\s*$", re.I)
 
-SlideKind = Literal["title", "agenda", "section", "bullets", "key_numbers", "comparison", "takeaways"]
+SlideKind = Literal["title", "agenda", "section", "bullets", "key_numbers", "comparison", "chart", "diagram", "image",
+                    "takeaways"]
 
 
 class Bullet(BaseModel):
@@ -96,6 +103,84 @@ def without_fact_ids(text: str) -> str:
     return text
 
 
+class DataPoint(BaseModel):
+    label: str = Field(description=f'what this bar or point is, at most {MAX_POINT_LABEL_WORDS} words, e.g. "Semaglutide"')
+    value: float = Field(description="the number exactly as its fact states it")
+    low: float | None = Field(default=None, description="for range charts only: lower end (e.g. of a 95% CI)")
+    high: float | None = Field(default=None, description="for range charts only: upper end")
+    fact_id: str = Field(description="id of the fact this number comes from")
+
+    @field_validator("label")
+    @classmethod
+    def label_short_enough(cls, label: str) -> str:
+        words = len(label.split())
+        if words > MAX_POINT_LABEL_WORDS:
+            raise ValueError(f"point label has {words} words; shorten it to at most {MAX_POINT_LABEL_WORDS}")
+        return without_fact_ids(label.strip())
+
+
+class Chart(BaseModel):
+    type: Literal["bar", "column", "line", "range"] = Field(
+        description="bar: compare items; column: compare a few items or years; line: change over time; "
+                    "range: values with lower/upper ends (confidence intervals)")
+    unit: str = Field(description='unit of the values, e.g. "%", "kg", "$ billion"')
+    points: list[DataPoint] = Field(min_length=2, max_length=MAX_POINTS)
+
+    @model_validator(mode="after")
+    def ranges_have_both_ends(self) -> Chart:
+        if self.type == "range":
+            for point in self.points:
+                if point.low is None or point.high is None:
+                    raise ValueError(f"range chart: point {point.label!r} needs both low and high")
+        return self
+
+
+class DiagramNode(BaseModel):
+    label: str = Field(description=f"box text, at most {MAX_NODE_WORDS} words")
+    detail: str = Field(default="", description=f"optional line under the label, at most {MAX_DETAIL_WORDS} words")
+    fact_ids: list[str] = Field(default=[], description="ids of the facts behind this box, if it states a fact")
+
+    @field_validator("label", "detail")
+    @classmethod
+    def short_enough(cls, text: str, info) -> str:
+        limit = MAX_NODE_WORDS if info.field_name == "label" else MAX_DETAIL_WORDS
+        words = len(text.split())
+        if words > limit:
+            raise ValueError(f"diagram {info.field_name} has {words} words; shorten it to at most {limit}")
+        return without_fact_ids(text.strip())
+
+
+class Diagram(BaseModel):
+    type: Literal["steps", "timeline", "cycle"] = Field(
+        description="steps: a process in order; timeline: dated events; cycle: steps that repeat")
+    nodes: list[DiagramNode] = Field(min_length=3, max_length=7)
+
+
+class ImageRequest(BaseModel):
+    query: str = Field(description='what to look for in free photo libraries, 2-6 words, e.g. "insulin pen injection"')
+    caption: str = Field(description=f"one line under the photo, at most {MAX_CAPTION_WORDS} words")
+
+    @field_validator("caption")
+    @classmethod
+    def caption_short_enough(cls, caption: str) -> str:
+        words = len(caption.split())
+        if words > MAX_CAPTION_WORDS:
+            raise ValueError(f"caption has {words} words; shorten it to at most {MAX_CAPTION_WORDS}")
+        return without_fact_ids(caption.strip())
+
+
+class Picture(BaseModel):
+    """A real photo found for an image slide (filled in by images.py, never by the writer model)."""
+    file: str            # file name inside the run's images/ folder
+    title: str
+    creator: str         # "" if the library does not name one
+    licence: str         # e.g. "CC BY-SA 4.0", "Public domain"
+    licence_url: str
+    page_url: str        # the photo's page in the library, for the credit
+    library: str         # "Wikimedia Commons", "Openverse", or the image model for AI illustrations
+    ai_generated: bool = False   # True for AI illustrations: always labelled as such on the slide
+
+
 class Column(BaseModel):
     heading: str = Field(description="column heading, at most 5 words, e.g. \"Benefits\"")
     bullets: list[Bullet] = Field(description="2 to 5 points")
@@ -108,6 +193,10 @@ class Slide(BaseModel):
     bullets: list[Bullet] = Field(default=[], description="agenda, bullets and takeaways slides")
     numbers: list[KeyNumber] = Field(default=[], description="key_numbers slides: 2 to 4")
     columns: list[Column] = Field(default=[], description="comparison slides: exactly 2")
+    chart: Chart | None = Field(default=None, description="chart slides only")
+    diagram: Diagram | None = Field(default=None, description="diagram slides only")
+    image: ImageRequest | None = Field(default=None, description="image slides only")
+    picture: SkipJsonSchema[Picture | None] = None   # the photo found for `image`; hidden from the writer model
     notes: str = Field(default="", description="speaker notes: what to say, 2 to 5 sentences")
 
     @field_validator("title")
@@ -126,11 +215,19 @@ class Slide(BaseModel):
             require_count(kind, "bullets", self.bullets, low, high)
         if kind == "key_numbers":
             require_count(kind, "numbers", self.numbers, 2, 4)
+        if kind == "chart" and self.chart is None:
+            raise ValueError(f"chart slide {self.title!r} needs a chart")
+        if kind == "diagram" and self.diagram is None:
+            raise ValueError(f"diagram slide {self.title!r} needs a diagram")
+        if kind == "image":
+            if self.image is None:
+                raise ValueError(f"image slide {self.title!r} needs an image (a search query and a caption)")
+            require_count(kind, "bullets beside the image", self.bullets, 0, 4)
         if kind == "comparison":
             require_count(kind, "columns", self.columns, 2, 2)
             for column in self.columns:
                 require_count(kind, f"bullets in column {column.heading!r}", column.bullets, 2, 5)
-        if kind in ("bullets", "comparison"):
+        if kind in ("bullets", "comparison", "image"):
             for bullet in self.bullets + [b for c in self.columns for b in c.bullets]:
                 if not bullet.fact_ids:
                     raise ValueError(f"{kind} slide {self.title!r}: the point {bullet.text!r} cites no fact; "
@@ -171,6 +268,11 @@ def fact_ids_on(slide: Slide) -> list[str]:
     for bullet in all_bullets:
         ids += bullet.fact_ids
     ids += [key.fact_id for key in slide.numbers]
+    if slide.chart:
+        ids += [point.fact_id for point in slide.chart.points]
+    if slide.diagram:
+        for node in slide.diagram.nodes:
+            ids += node.fact_ids
     return without_repeats(ids)
 
 
@@ -214,7 +316,19 @@ def slide_problems(position: int, slide: Slide, facts: dict[str, Fact]) -> list[
         if fact and not numbers_match(key.value, fact.quote):
             problems.append(f"slide {position} ({slide.title!r}): {key.value!r} does not appear in the quote "
                             f"of {key.fact_id}: \"{fact.quote}\"")
+    if slide.chart:
+        for point in slide.chart.points:
+            fact = facts.get(point.fact_id)
+            for number in [point.value, point.low, point.high]:
+                if fact and number is not None and not numbers_match(number_text(number), fact.quote):
+                    problems.append(f"slide {position} ({slide.title!r}): chart value {number_text(number)} for "
+                                    f"{point.label!r} does not appear in the quote of {point.fact_id}: \"{fact.quote}\"")
     return problems
+
+
+def number_text(number: float) -> str:
+    """71.7 -> "71.7", 12.0 -> "12", 71700000000.0 -> "71700000000" (never "7.17e+10")"""
+    return format(number, "f").rstrip("0").rstrip(".")
 
 
 def numbers_match(value: str, quote: str) -> bool:
@@ -233,6 +347,15 @@ def as_number(text: str) -> float | None:
         return None
 
 
+NUMBER_WORDS = {word: str(value) for value, word in enumerate(
+    "zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen "
+    "sixteen seventeen eighteen nineteen twenty".split())}
+NUMBER_WORDS.update({"thirty": "30", "forty": "40", "fifty": "50", "sixty": "60", "seventy": "70",
+                     "eighty": "80", "ninety": "90", "hundred": "100"})
+
+
 def numbers_in(text: str) -> list[str]:
-    """"$1,200.5 million, up 18%" -> ["1200.5", "18"]"""
-    return [number.replace(",", "").rstrip(".") for number in re.findall(r"\d[\d,.]*", text)]
+    """"$1,200.5 million, up 18%" -> ["1200.5", "18"];  "Seventeen states" -> ["17"]"""
+    digits = [number.replace(",", "").rstrip(".") for number in re.findall(r"\d[\d,.]*", text)]
+    words = [NUMBER_WORDS[word] for word in re.findall(r"[a-z]+", text.lower()) if word in NUMBER_WORDS]
+    return digits + words

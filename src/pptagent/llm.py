@@ -14,6 +14,7 @@ Use it like this:
 """
 from __future__ import annotations
 
+import json
 import time
 from dataclasses import dataclass, field
 from typing import TypeVar
@@ -50,6 +51,20 @@ def visible(text: str | None) -> str:
     return text.strip()
 
 
+def with_shape_described(messages: list[dict], schema: dict) -> list[dict]:
+    """The same messages, with the JSON shape spelled out at the end of the last one."""
+    last = dict(messages[-1])
+    last["content"] = (f"{last['content']}\n\nAnswer with only a JSON object (no other text) that fits "
+                       f"this JSON schema:\n{json.dumps(schema)}")
+    return messages[:-1] + [last]
+
+
+def json_part(text: str) -> str:
+    """The JSON object in a reply, without ```json fences or words around it."""
+    start, end = text.find("{"), text.rfind("}")
+    return text[start:end + 1] if 0 <= start < end else text
+
+
 class LLM:
     def __init__(self, cfg: Config, *, transport: httpx.BaseTransport | None = None):
         """transport can be replaced in tests, so no real Ollama is needed."""
@@ -65,7 +80,8 @@ class LLM:
 
     def chat(self, role: str, messages: list[dict], *, schema: dict | None = None,
              tools: list[dict] | None = None, think: bool | None = None,
-             temperature: float | None = None, max_tokens: int | None = None) -> Reply:
+             temperature: float | None = None, max_tokens: int | None = None,
+             timeout: float | None = None) -> Reply:
         """One model reply.
 
         schema:   a JSON schema the answer must follow
@@ -73,6 +89,8 @@ class LLM:
         think:    turn the model's thinking on or off (None = the model's default)
         max_tokens: longest reply allowed (default: ollama.max_tokens in config.toml); a model
                   that never stops is cut off here instead of running until the timeout
+        timeout:  seconds to wait for this reply (default: ollama.timeout); a reply that takes
+                  longer raises LLMError, so a stalled model costs minutes, not hours
         """
         model = self.model_for(role)
         is_resident = role in self.cfg.resident
@@ -90,7 +108,10 @@ class LLM:
             "options": options,
             "keep_alive": "30m" if is_resident else "10m",  # how long Ollama keeps it loaded
         }
-        if schema is not None:
+        json_in_prompt = schema is not None and role in self.cfg.ollama.json_in_prompt
+        if json_in_prompt:   # describe the shape instead of enforcing it (see config.toml)
+            body["messages"] = with_shape_described(messages, schema)
+        elif schema is not None:
             body["format"] = schema
         if tools:
             body["tools"] = tools
@@ -98,15 +119,18 @@ class LLM:
             body["think"] = think
 
         started = time.time()
-        data = self._post("/api/chat", body, model)
+        data = self._post("/api/chat", body, model, timeout)
         self._count(role, time.time() - started, data)
         answer = data.get("message", {})
         tool_calls = answer.get("tool_calls") or []
         message = {"role": "assistant", "content": answer.get("content", "")}
         if tool_calls:
             message["tool_calls"] = tool_calls
+        text = visible(answer.get("content"))
+        if json_in_prompt:
+            text = json_part(text)
         return Reply(
-            text=visible(answer.get("content")),
+            text=text,
             thinking=answer.get("thinking", ""),
             tool_calls=tool_calls,
             message=message,
@@ -147,6 +171,19 @@ class LLM:
         if self.big_model_loaded == model:
             self.big_model_loaded = None
 
+    def unload_all(self) -> None:
+        """Unload every model Ollama holds, e.g. before the image model needs the memory."""
+        for model in self.loaded_models():
+            self.unload(model)
+        self.big_model_loaded = None
+
+    def unload_resident(self) -> None:
+        """Unload the small models that normally stay loaded, to give a big model all the memory.
+        (After an Ollama update the lead model grew from 22 to 29 GB; with the small models also
+        loaded the Mac started swapping and writing became 25 times slower.)"""
+        for role in self.cfg.resident:
+            self.unload(self.model_for(role))
+
     def installed(self) -> dict[str, list[str]]:
         """Installed models and what each can do, e.g. {"qwen3.8:latest": ["completion", "vision", ...]}."""
         models = self.http.get("/api/tags", timeout=10).json()["models"]
@@ -178,14 +215,27 @@ class LLM:
         u["cut_off"] += data.get("done_reason") == "length"
 
     def _make_room_for(self, model: str) -> None:
-        """Unload the big model that is loaded now, if it is a different one."""
-        if self.big_model_loaded and self.big_model_loaded != model:
-            self.unload(self.big_model_loaded)
+        """Before a big model answers, unload every other model in memory, including ones left
+        loaded by earlier runs (Ollama keeps models for minutes after use). A 30 GB model next to
+        another big one overflows the GPU's memory and runs many times slower."""
+        if self.big_model_loaded == model:
+            return
+        for loaded in self.loaded_models():
+            if loaded != model:
+                self.unload(loaded)
         self.big_model_loaded = model
 
-    def _post(self, path: str, body: dict, model: str) -> dict:
+    def loaded_models(self) -> list[str]:
         try:
-            response = self.http.post(path, json=body)
+            return [m["name"] for m in self.http.get("/api/ps", timeout=10).json().get("models", [])]
+        except (httpx.HTTPError, ValueError):
+            return []
+
+    def _post(self, path: str, body: dict, model: str, timeout: float | None = None) -> dict:
+        try:
+            response = self.http.post(path, json=body, timeout=timeout or self.cfg.ollama.timeout)
+        except httpx.TimeoutException:
+            raise LLMError(f"{model} did not answer within {timeout or self.cfg.ollama.timeout:.0f} s") from None
         except httpx.HTTPError as e:
             raise LLMError(f"Ollama not reachable at {self.cfg.ollama.url}: {e}") from None
         if response.status_code != 200:

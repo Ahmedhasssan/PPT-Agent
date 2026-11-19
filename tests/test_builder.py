@@ -1,3 +1,4 @@
+import pytest
 from pptagent.builder import Citations
 from pptagent.facts import Fact
 from pptagent.slides import Deck
@@ -122,3 +123,66 @@ def test_no_author_name_is_written(tmp_path):
 def test_long_reference_lists_are_split_over_slides():
     assert len(split_into_pages(["x" * 200] * 30, NEUTRAL)) >= 3
     assert split_into_pages(["one very long entry " * 50], NEUTRAL) == [["one very long entry " * 50]]
+
+
+def test_notes_master_is_listed_so_keynote_can_open_the_file(tmp_path):
+    path, _ = build(tmp_path)
+    with zipfile.ZipFile(path) as archive:
+        presentation = archive.read("ppt/presentation.xml").decode()
+    assert presentation.count("<p:notesMasterId ") == 1
+    assert presentation.index("</p:sldMasterIdLst>") < presentation.index("<p:notesMasterIdLst>") < presentation.index("<p:sldIdLst>")
+
+
+
+# ---------------------------------------------------------------- chart, diagram and image slides
+
+from PIL import Image as PILImage
+
+from pptagent.diagrams import D2
+
+
+@pytest.mark.skipif(not D2.exists(), reason="D2 not installed (./install-tools.sh)")
+def test_visual_slides_and_image_credits(tmp_path):
+    (tmp_path / "images").mkdir()
+    PILImage.new("RGB", (1600, 1000), "grey").save(tmp_path / "images" / "slide04.jpg")
+    picture = {"file": "slide04.jpg", "title": "Office", "creator": "A. Photographer", "licence": "CC BY 4.0",
+               "licence_url": "", "page_url": "https://commons.wikimedia.org/x", "library": "Wikimedia Commons"}
+    point = {"text": "A cited point", "fact_ids": ["F1"]}
+    deck = Deck(title="T", audience="A", citation_style="IEEE", slides=[
+        {"kind": "title", "title": "T"},
+        {"kind": "chart", "title": "Weight loss by drug", "chart": {"type": "column", "unit": "%", "points": [
+            {"label": "A", "value": 12, "fact_id": "F2"}, {"label": "B", "value": 18, "fact_id": "F1"}]}},
+        {"kind": "diagram", "title": "How trials ran", "diagram": {"type": "steps", "nodes": [
+            {"label": "Recruit"}, {"label": "Cut hours", "fact_ids": ["F1"]}, {"label": "Measure"}]}},
+        {"kind": "image", "title": "Where the work happens", "image": {"query": "office", "caption": "A shared office"},
+         "picture": picture, "bullets": [point, point]},
+    ])
+    path = build_deck(deck, FACTS, SOURCES, tmp_path / "deck.pptx")
+    slides = Presentation(path).slides
+    assert [s.shapes.title.text for s in slides] == ["T", "Weight loss by drug", "How trials ran",
+                                                     "Where the work happens", "References", "Image credits"]
+    assert any(shape.has_chart for shape in slides[1].shapes)
+    alt_texts = [shape._element.xpath("./*[1]/p:cNvPr")[0].get("descr") for shape in slides[2].shapes
+                 if shape.shape_type == 13]
+    assert alt_texts == ["Steps diagram: Recruit; Cut hours; Measure"]
+    assert "Photo: \u201cOffice\u201d by A. Photographer, CC BY 4.0, via Wikimedia Commons" in texts(slides[3])
+    assert any("Slide 4: \u201cOffice\u201d by A. Photographer" in t for t in texts(slides[5]))
+    assert (tmp_path / "visuals" / "slide03-diagram.png").exists()
+
+
+
+def test_ai_illustrations_are_labelled_on_the_slide_and_in_the_credits(tmp_path):
+    (tmp_path / "images").mkdir()
+    PILImage.new("RGB", (1344, 768), "white").save(tmp_path / "images" / "slide02.png")
+    picture = {"file": "slide02.png", "title": "office worker at a desk", "creator": "",
+               "licence": "AI-generated illustration", "licence_url": "", "page_url": "",
+               "library": "Z-Image-Turbo, generated locally", "ai_generated": True}
+    deck = Deck(title="T", audience="A", citation_style="IEEE", slides=[
+        {"kind": "title", "title": "T"},
+        {"kind": "image", "title": "A new working week", "picture": picture,
+         "image": {"query": "office worker at a desk", "caption": "Trials reorganised the week"}}])
+    slides = Presentation(build_deck(deck, FACTS, SOURCES, tmp_path / "deck.pptx")).slides
+    assert any(t.startswith("Illustration: AI-generated illustration") for t in texts(slides[1]))
+    alt = [s._element.xpath("./*[1]/p:cNvPr")[0].get("descr") for s in slides[1].shapes if s.shape_type == 13]
+    assert alt == ["AI-generated illustration: Trials reorganised the week"]
+    assert any("Slide 2: AI-generated illustration" in t for t in texts(slides[-1]))

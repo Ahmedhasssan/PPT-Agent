@@ -17,6 +17,11 @@ url = "http://127.0.0.1:11434"
 context = 32768      # tokens per conversation
 timeout = 900        # seconds per model reply
 max_tokens = 8192    # longest reply (thinking included); stops a model that never finishes
+# Roles whose model gets the JSON shape described in the prompt instead of enforced by Ollama.
+# Enforcing a large shape (a slide with optional charts, diagrams, images, ...) makes generation
+# collapse mid-answer, e.g. from 63 to 0.7 tokens per second, on both Ollama engines. Describing
+# the shape keeps full speed; answers are still fully checked either way.
+json_in_prompt = ["lead"]
 
 [search]
 searxng = "http://127.0.0.1:8888"   # started with ./searxng.sh start

@@ -35,6 +35,7 @@ class OllamaSettings:
     context: int
     timeout: float
     max_tokens: int
+    json_in_prompt: list[str]
 
 
 @dataclass(frozen=True)
@@ -108,6 +109,7 @@ def _build(raw: dict, folder: Path) -> Config:
             context=int(ollama["context"]),
             timeout=float(ollama["timeout"]),
             max_tokens=int(ollama.get("max_tokens", 8192)),
+            json_in_prompt=list(ollama.get("json_in_prompt", [])),
         ),
         search=SearchSettings(searxng=raw["search"]["searxng"].rstrip("/")),
         egress=EgressSettings(

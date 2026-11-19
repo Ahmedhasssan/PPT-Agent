@@ -31,6 +31,7 @@ from .report import save_run
 from .research import coverage_summary, run_research
 from .builder import build_deck
 from .slides import check_citations
+from .images import find_images
 from .writer import load_deck, load_research, save_deck, write_deck
 
 # What each role needs its model to support
@@ -254,10 +255,18 @@ def write_and_build(cfg, llm, folder: Path, rewrite: bool = False) -> Path | Non
     deck = None if rewrite else load_deck(folder)
     if deck is None:
         print("\nWriting slides ...")
+        llm.unload_resident()   # writing only needs the lead model; give it all the memory
         deck = write_deck(llm, plan, facts, sources)
         save_deck(deck, folder)
     else:
         print("\nUsing the existing deck.json (add --rewrite to write the slides again)")
+
+    if any(slide.kind == "image" and slide.picture is None for slide in deck.slides):
+        print("\nFinding photos ...")
+        egress = Egress(cfg)
+        deck = find_images(llm, egress, deck, folder)
+        egress.close()
+        save_deck(deck, folder)
 
     problems = check_citations(deck, facts)
     if problems:

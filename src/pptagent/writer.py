@@ -9,6 +9,7 @@ model once; anything still broken is dropped rather than shown.
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -21,9 +22,13 @@ from .slides import MAX_TITLE_WORDS, Bullet, Deck, Slide, slide_problems
 from .sources import Source
 
 MAX_FACTS_SHOWN = 40     # per section; more would crowd the prompt
-SECTION_KINDS = ("bullets", "key_numbers", "comparison")
+SECTION_KINDS = ("bullets", "key_numbers", "comparison", "chart", "diagram", "image")
 FIXED_SLIDES = 3         # title, agenda and takeaways (the builder adds references after these)
 MAX_PER_SECTION = 4      # the most content slides one section may have (as in SectionDraft)
+PROCESS_WORDS = re.compile(r"\b(implement\w*|process\w*|steps?|how|timeline|history|adoption|mechanism\w*|"
+                           r"pathway\w*|method\w*|procedure\w*|stages?|workflow\w*|cycle)\b", re.I)
+FIGURE = re.compile(r"\d+(\.\d+)?\s*(%|percent|per cent|\$|billion|million)|\$\s*\d", re.I)
+WRITING_SECONDS = 120   # a normal section takes 3-40 s; Ollama 0.40.16 sometimes stalls one answer for many minutes
 WRITING_TOKENS = 4000    # thinking is off for writing (it ran past 16000 tokens without answering);
                          # an answer takes about 500 tokens, so this only stops a runaway
 TAKEAWAYS_TITLE = "Key takeaways"
@@ -51,7 +56,7 @@ SECTION_PROMPT = """You are writing slides for a research presentation.
 
 Deck: "{deck_title}", for {audience}.
 This section: "{section_title}". Its purpose: {purpose}
-Write {low} to {high} slides for this section.
+Write {low} to {high} slides for this section.{suggestion}
 {earlier}
 Use ONLY these facts. Each line is: fact id | year | source trust (tier 1 is best) | fact
 {facts}
@@ -63,9 +68,25 @@ Slide kinds:
   in "numbers", not in "bullets". Example: {{"kind": "key_numbers", "title": "...", "numbers":
   [{{"value": "74.2%", "label": "had stomach side effects on semaglutide", "fact_id": "F99"}}, ...]}}
 - comparison: exactly 2 columns (for example benefits and risks), 2-5 cited points each.
-Choose the kind that fits the facts: key_numbers when 2+ facts give striking numbers;
-comparison when the section weighs two sides (benefits vs risks, drug A vs drug B);
-bullets otherwise. Use different kinds across the slides of a section where you can.
+- chart: 3-8 values in the SAME unit that are worth comparing, each from one fact, copied
+  exactly. type "column" or "bar" to compare items, "line" for change over years, "range"
+  for values with a 95% CI (give low and high too). Example: {{"kind": "chart", "title": "...",
+  "chart": {{"type": "column", "unit": "% weight loss", "points": [{{"label": "Semaglutide",
+  "value": 14.9, "fact_id": "F12"}}, ...]}}}}
+- diagram: 3-7 short boxes for a process ("steps"), dated events ("timeline") or a loop
+  ("cycle"); boxes that state facts list their fact_ids. Example: {{"kind": "diagram",
+  "title": "...", "diagram": {{"type": "steps", "nodes": [{{"label": "Recruit companies"}}, ...]}}}}
+- image: a real photo helps (a device, a place, an organism, a procedure). Give a search
+  query of 2-4 plain words naming what a camera would see ("office desk with laptop",
+  "insulin pen"), not an idea ("planning session", "productivity"); and a caption.
+  Add 2-4 cited points beside the photo. At most ONE image
+  slide per section. Example: {{"kind": "image", "title": "...", "image": {{"query":
+  "insulin pen injection", "caption": "Most GLP-1 drugs are weekly injections"}}}}
+Choose the kind that fits the facts: chart when 3+ facts give comparable numbers in one unit;
+key_numbers for 2-4 striking but unrelated numbers; comparison when the section weighs two
+sides; diagram for a process or timeline; bullets otherwise. Vary the kinds across slides.
+Where the facts allow it, make at least one slide in this section visual (chart, key_numbers,
+diagram or image) rather than only bullets.
 
 Rules:
 - Say only what the cited facts support. Add nothing from your own knowledge.
@@ -102,20 +123,23 @@ def fact_lines(facts: list[Fact], sources: dict[str, Source]) -> str:
 
 
 def write_section(llm, plan: DeckPlan, section: Section, facts: dict[str, Fact], sources: dict[str, Source],
-                  low: int, high: int, log=print, earlier: list[Slide] | None = None) -> list[Slide]:
+                  low: int, high: int, log=print, earlier: list[Slide] | None = None,
+                  visual: str = "") -> list[Slide]:
     """The content slides for one section. Each slide is checked on its own; broken ones get one
     chance to be fixed, and whichever answer has more good slides is kept."""
     shown = section_facts(section, list(facts.values()), sources)
     if not shown:
         log(f"    no facts for {section.title!r}; section left out")
         return []
-    prompt = SECTION_PROMPT.format(deck_title=plan.title, audience=plan.audience, section_title=section.title,
-                                   purpose=section.purpose, low=low, high=high, facts=fact_lines(shown, sources),
-                                   earlier=already_said(earlier or []))
+    details = dict(deck_title=plan.title, audience=plan.audience, section_title=section.title,
+                   purpose=section.purpose, low=low, high=high, facts=fact_lines(shown, sources),
+                   earlier=already_said(earlier or []))
+    prompt = SECTION_PROMPT.format(**details, suggestion=suggestion_line(visual))
     best = checked_answer(llm, prompt, facts, low)
-    if best.problems:  # one repair round, with the exact problems shown
+    if best.problems:  # one repair round, with the exact problems shown; the writer may now pick any kind
         log(f"    {len(best.problems)} problem(s); asking for a fix")
-        retry = (f"{prompt}\n\nYour previous answer had these problems:\n- " + "\n- ".join(best.problems)
+        free_choice = SECTION_PROMPT.format(**details, suggestion="")
+        retry = (f"{free_choice}\n\nYour previous answer had these problems:\n- " + "\n- ".join(best.problems)
                  + "\n\nWrite all the slides for this section again, with these problems fixed.")
         second = checked_answer(llm, retry, facts, low)
         if len(second.slides) > len(best.slides):
@@ -123,9 +147,43 @@ def write_section(llm, plan: DeckPlan, section: Section, facts: dict[str, Fact],
     for problem in best.problems:
         log(f"    still a problem, left out: {problem}")
     if len(best.slides) > high:  # the model may write more than asked; the deck must keep its length
-        extra = [slide.title for slide in best.slides[high:]]
+        kept = trim(best.slides, high)
+        extra = [f"{slide.kind}: {slide.title}" for slide in best.slides if slide not in kept]
         log(f"    {len(extra)} slide(s) over this section's limit of {high}, left out: {extra}")
-    return best.slides[:high]
+        return kept
+    return best.slides
+
+
+def trim(slides: list[Slide], limit: int) -> list[Slide]:
+    """Keep `limit` slides in their order, cutting plain bullet slides first so charts, numbers,
+    diagrams and photos (which carry the most) survive."""
+    kept = list(slides)
+    while len(kept) > limit:
+        bullets = [slide for slide in kept if slide.kind == "bullets"]
+        kept.remove(bullets[-1] if bullets else kept[-1])
+    return kept
+
+
+def suggest_visual(section: Section, shown: list[Fact], already: list[str]) -> str:
+    """A visual slide kind to ask for in this section, or "" to leave the choice to the writer.
+
+    diagram  when the section is about a process (implementation, steps, timeline, ...)
+    image    one photo per deck, in the first section (it sets the scene)
+    chart    when 3+ of its facts give percentages or money figures (alternating with key_numbers)
+    """
+    if PROCESS_WORDS.search(f"{section.title} {section.purpose}") and "diagram" not in already:
+        return "diagram"
+    if not already:
+        return "image"
+    if sum(1 for fact in shown if FIGURE.search(fact.claim)) >= 3:
+        return "key_numbers" if already and already[-1] == "chart" else "chart"
+    return ""
+
+
+def suggestion_line(visual: str) -> str:
+    if not visual:
+        return ""
+    return f"\nMake the first slide of this section a {visual} slide."
 
 
 def already_said(earlier: list[Slide]) -> str:
@@ -170,7 +228,7 @@ def checked_answer(llm, prompt: str, facts: dict[str, Fact], low: int) -> Answer
 def ask_for_slides(llm, prompt: str) -> tuple[list[Slide], list[str]]:
     """Ask for a section's slides and check each one on its own: (the good slides, problems with the rest)."""
     reply = llm.chat("lead", [{"role": "user", "content": prompt}], schema=SectionDraft.model_json_schema(),
-                     think=False, max_tokens=WRITING_TOKENS)
+                     think=False, max_tokens=WRITING_TOKENS, timeout=WRITING_SECONDS)
     try:
         items = json.loads(reply.text)["slides"]
     except (ValueError, KeyError, TypeError):
@@ -249,7 +307,8 @@ def write_closing(llm, plan: DeckPlan, slides: list[Slide], facts: dict[str, Fac
     prompt = CLOSING_PROMPT.format(deck_title=plan.title, audience=plan.audience, outline=outline_of(slides),
                                    title_words=MAX_TITLE_WORDS)
     try:
-        closing = llm.structured("lead", prompt, Closing, think=False, max_tokens=WRITING_TOKENS)
+        closing = llm.structured("lead", prompt, Closing, think=False, max_tokens=WRITING_TOKENS,
+                                 timeout=WRITING_SECONDS)
     except LLMError as e:
         log(f"    could not write the takeaways: {e}")
         return "", None
@@ -281,10 +340,12 @@ def write_deck(llm, plan: DeckPlan, facts: dict[str, Fact], sources: dict[str, S
     """The whole deck: title, agenda, each section's slides (with dividers if there is room), takeaways."""
     budget = slide_budget(plan, list(facts.values()))
     dividers = uses_dividers(plan)
-    body, content, covered = [], [], []
+    body, content, covered, visuals = [], [], [], []
     for section, (low, high) in zip(plan.sections, budget):
-        log(f"\n{section.title}: asking for {low}-{high} slide(s)")
-        slides = write_section(llm, plan, section, facts, sources, low, high, log, earlier=content)
+        visual = suggest_visual(section, section_facts(section, list(facts.values()), sources), visuals)
+        visuals.append(visual)
+        log(f"\n{section.title}: asking for {low}-{high} slide(s)" + (f", starting with a {visual}" if visual else ""))
+        slides = write_section(llm, plan, section, facts, sources, low, high, log, earlier=content, visual=visual)
         if not slides:
             continue
         covered.append(section.title)

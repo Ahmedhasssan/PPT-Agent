@@ -3,13 +3,15 @@
 A local research agent that turns a topic into a cited PowerPoint deck. The AI models run on
 this Mac (Ollama); only cleaned-up search queries and source downloads go to the internet.
 
-Status: **M1** (foundation), **M2** (research with citations) and **M3** (slides and .pptx) are
-done. `pptagent make "topic"` goes from a topic to a cited deck in about 8 minutes.
+Status: **M1** (foundation), **M2** (research with citations), **M3** (slides and .pptx) and
+**M4** (charts, diagrams, licensed photos) and **M5** (labelled AI illustrations, picture
+editing) are done. `pptagent make "topic"` goes from a topic to a cited deck in about 8 minutes.
 
 ## Setup
 
 ```bash
 ./searxng.sh start          # private web search (Docker), reachable only from this Mac
+./install-tools.sh          # D2 (diagrams) and mflux + Z-Image-Turbo (AI illustrations), into tools/
 uv run pptagent check       # checks models, privacy filter and network rules
 ```
 
@@ -77,6 +79,15 @@ pptagent research "topic"
 | `src/pptagent/facts.py` | how facts are extracted and why each needs an exact quote |
 | `src/pptagent/citations.py` | IEEE, APA and Harvard formatting |
 | `src/pptagent/report.py` | what goes into each output file |
+| `src/pptagent/slides.py` | the slide spec: every slide kind and its rules |
+| `src/pptagent/theme.py` | the look: fonts, colours, sizes |
+| `src/pptagent/writer.py` | how the lead model writes each section's slides |
+| `src/pptagent/builder.py` | how a slide spec becomes PowerPoint slides |
+| `src/pptagent/charts.py` | editable charts, and range charts drawn as images |
+| `src/pptagent/diagrams.py` | diagrams drawn with D2 |
+| `src/pptagent/images.py` | finding free-licence photos, checking them, removing hidden data |
+| `src/pptagent/illustrations.py` | AI illustrations made locally, checked for text, always labelled |
+| `src/pptagent/editing.py` | cropping pictures to fill their space |
 | `src/pptagent/cli.py` | the commands above |
 | `tests/` | what each guarantee is tested against |
 

@@ -16,12 +16,18 @@ from pptx import Presentation
 from pptx.dml.color import RGBColor
 from pptx.enum.shapes import MSO_SHAPE
 from pptx.enum.text import MSO_ANCHOR, MSO_AUTO_SIZE, PP_ALIGN
+from pptx.opc.constants import RELATIONSHIP_TYPE
 from pptx.oxml.ns import qn
 from pptx.util import Inches, Pt
 
+from PIL import Image
+
+from .charts import add_chart
 from .citations import in_text, reference
+from .diagrams import render_diagram
+from .editing import crop_to_fill
 from .facts import Fact
-from .slides import Bullet, Deck, Slide, cited_fact_ids, fact_ids_on, without_repeats
+from .slides import Bullet, Deck, Picture, Slide, cited_fact_ids, fact_ids_on, without_repeats
 from .sources import Source
 from .theme import NEUTRAL, Theme
 
@@ -39,6 +45,9 @@ CHAR_WIDTH = 0.6      # a bold Arial character is at most about 0.6 of the font 
 REFERENCE_INDENT = 0.4   # hanging indent: the second line of an entry starts this far in
 LINE_SPACING = 1.2       # a line of text takes about 1.2 times the font size, top to bottom
 AVERAGE_CHAR = 0.5       # an average Arial character is about half the font size wide
+PHOTO_SHARE = 0.58       # an image slide with points: the photo takes this share of the width
+CAPTION_HEIGHT = 0.75    # inches under a photo for its caption and credit line
+WIDEST_PICTURE = 16 / 9  # a picture is never cropped wider than this; wider spaces centre it instead
 
 
 class Citations:
@@ -281,13 +290,35 @@ def comparison_slide(slide, spec: Slide, theme: Theme, citations: Citations) -> 
 
 def references_slides(presentation, citations: Citations, theme: Theme) -> None:
     """The reference list on as many slides as it needs, each titled "References (1 of 2)" etc."""
-    entries = citations.reference_list()
+    list_slides(presentation, "References", citations.reference_list(), theme)
+
+
+def image_credits_slides(presentation, deck: Deck, theme: Theme) -> None:
+    """Who made each photo, its licence and where it came from: required by CC BY and CC BY-SA."""
+    entries = []
+    for number, slide in enumerate(deck.slides, start=1):
+        if slide.picture:
+            source = f" {slide.picture.page_url}" if slide.picture.page_url else ""
+            entries.append(f"Slide {number}: {credit(slide.picture)}.{source}")
+    list_slides(presentation, "Image credits", entries, theme)
+
+
+def credit(picture: Picture) -> str:
+    """ "Office worker" by A. Photographer, CC BY 4.0, via Wikimedia Commons """
+    if picture.ai_generated:
+        return f"AI-generated illustration of \u201c{picture.title}\u201d, made with {picture.library}"
+    author = picture.creator or "author not named"
+    return f"\u201c{picture.title}\u201d by {author}, {picture.licence}, via {picture.library}"
+
+
+def list_slides(presentation, heading: str, entries: list[str], theme: Theme) -> None:
+    """A list (references, image credits) on as many slides as it needs: "References (1 of 2)" etc."""
     if not entries:
         return
     pages = split_into_pages(entries, theme)
     for number, page in enumerate(pages, start=1):
         slide = presentation.slides.add_slide(title_only_layout(presentation))
-        title = "References" if len(pages) == 1 else f"References ({number} of {len(pages)})"
+        title = heading if len(pages) == 1 else f"{heading} ({number} of {len(pages)})"
         add_title(slide, title, theme)
         frame = add_text(slide, "", theme, left=theme.margin, top=BODY_TOP, width=theme.width - 2 * theme.margin,
                          height=body_height(theme), size=theme.reference_size, color=theme.text)
@@ -342,20 +373,29 @@ def build_deck(deck: Deck, facts: dict[str, Fact], sources: dict[str, Source], p
     presentation = Presentation()
     presentation.slide_width = Inches(theme.width)
     presentation.slide_height = Inches(theme.height)
-    for spec in deck.slides:
+    folder = path.parent   # the run folder: photos are in images/, drawn charts and diagrams go to visuals/
+    for number, spec in enumerate(deck.slides, start=1):
         slide = presentation.slides.add_slide(title_only_layout(presentation))
-        make_slide(slide, spec, theme, citations)
+        make_slide(slide, spec, theme, citations, folder, number)
         add_notes(slide, spec.notes, citations.entries_for(fact_ids_on(spec)))
     references_slides(presentation, citations, theme)
+    image_credits_slides(presentation, deck, theme)
+    list_notes_master(presentation)
     set_properties(presentation, deck)
     path.parent.mkdir(parents=True, exist_ok=True)
     presentation.save(path)
     return path
 
 
-def make_slide(slide, spec: Slide, theme: Theme, citations: Citations) -> None:
+def make_slide(slide, spec: Slide, theme: Theme, citations: Citations, folder: Path, number: int) -> None:
     """Draw one slide according to its kind."""
-    if spec.kind == "title":
+    if spec.kind == "chart":
+        chart_slide(slide, spec, theme, citations, folder / "visuals" / f"slide{number:02d}-chart.png")
+    elif spec.kind == "diagram":
+        diagram_slide(slide, spec, theme, citations, folder / "visuals" / f"slide{number:02d}-diagram.png")
+    elif spec.kind == "image":
+        image_slide(slide, spec, theme, citations, folder / "images", folder / "visuals" / f"slide{number:02d}-photo")
+    elif spec.kind == "title":
         title_slide(slide, spec, theme)
     elif spec.kind == "section":
         section_slide(slide, spec, theme)
@@ -375,6 +415,20 @@ def title_only_layout(presentation):
     raise ValueError('this PowerPoint template has no "Title Only" layout')
 
 
+def list_notes_master(presentation) -> None:
+    """python-pptx creates the notes master but does not list it in presentation.xml.
+    PowerPoint does not mind; Keynote rejects the file ("The file format is invalid")."""
+    root = presentation.part._element
+    if root.find(qn("p:notesMasterIdLst")) is not None:
+        return                                    # already listed
+    if not any(slide.has_notes_slide for slide in presentation.slides):
+        return                                    # no notes, nothing to list
+    rel_id = presentation.part.relate_to(presentation.notes_master.part, RELATIONSHIP_TYPE.NOTES_MASTER)
+    id_list = root.makeelement(qn("p:notesMasterIdLst"), {})
+    id_list.append(id_list.makeelement(qn("p:notesMasterId"), {qn("r:id"): rel_id}))
+    root.find(qn("p:sldMasterIdLst")).addnext(id_list)   # the file format wants it right here
+
+
 def set_properties(presentation, deck: Deck) -> None:
     """The file details shown in Finder and in PowerPoint's File > Properties.
     No author name is written: python-pptx would otherwise put "python-pptx" there, and a
@@ -386,3 +440,79 @@ def set_properties(presentation, deck: Deck) -> None:
     properties.last_modified_by = ""
     properties.keywords = ""
     properties.comments = f"Audience: {deck.audience}. Citation style: {deck.citation_style}."
+
+
+# ---------------------------------------------------------------- visuals
+
+
+def chart_slide(slide, spec: Slide, theme: Theme, citations: Citations, image_path: Path) -> None:
+    """Title, the chart across the whole content area, and the citation line."""
+    add_title(slide, spec.title, theme)
+    add_chart(slide, spec.chart, theme, image_path, left=theme.margin, top=BODY_TOP,
+              width=theme.width - 2 * theme.margin, height=body_height(theme))
+    add_source_line(slide, citations.in_text(fact_ids_on(spec)), theme)
+
+
+def diagram_slide(slide, spec: Slide, theme: Theme, citations: Citations, image_path: Path) -> None:
+    """Title, the diagram centred in the content area, and the citation line (if boxes cite facts)."""
+    add_title(slide, spec.title, theme)
+    render_diagram(spec.diagram, theme, image_path)
+    picture = add_picture_fit(slide, image_path, left=theme.margin, top=BODY_TOP,
+                              width=theme.width - 2 * theme.margin, height=body_height(theme), middle=True)
+    steps = "; ".join(node.label + (f" ({node.detail})" if node.detail else "") for node in spec.diagram.nodes)
+    set_alt_text(picture, f"{spec.diagram.type.capitalize()} diagram: {steps}")
+    add_source_line(slide, citations.in_text(fact_ids_on(spec)), theme)
+
+
+def image_slide(slide, spec: Slide, theme: Theme, citations: Citations, images: Path, edited: Path) -> None:
+    """Title, the photo with its caption and credit, and the slide's points beside it (if any)."""
+    if spec.picture is None:            # no photo was found or looked for: show the points on their own
+        if len(spec.bullets) >= 2:
+            bullets_slide(slide, spec, theme, citations)
+        else:
+            add_title(slide, spec.title, theme)
+        return
+    add_title(slide, spec.title, theme)
+    full_width = theme.width - 2 * theme.margin
+    photo_height = body_height(theme) - CAPTION_HEIGHT
+    photo_width = full_width * PHOTO_SHARE if spec.bullets else full_width
+    photo_width = min(photo_width, photo_height * WIDEST_PICTURE)   # a very wide crop would cut the subject
+    source = images / spec.picture.file
+    filled = crop_to_fill(source, photo_width / photo_height, edited.with_suffix(source.suffix))
+    space = full_width * PHOTO_SHARE if spec.bullets else full_width
+    picture = add_picture_fit(slide, filled, left=theme.margin, top=BODY_TOP,
+                              width=space, height=photo_height, centre=not spec.bullets)
+    set_alt_text(picture, ("AI-generated illustration: " if spec.picture.ai_generated else "") + spec.image.caption)
+    caption_top = BODY_TOP + picture.height / 914400 + 0.1
+    caption_left = picture.left / 914400
+    caption_width = picture.width / 914400
+    add_text(slide, spec.image.caption, theme, left=caption_left, top=caption_top, width=caption_width, height=0.35,
+             size=theme.source_size + 2, color=theme.text)
+    label = "Illustration: " if spec.picture.ai_generated else "Photo: "
+    add_text(slide, label + credit(spec.picture), theme, left=caption_left, top=caption_top + 0.32,
+             width=caption_width, height=0.3, size=theme.source_size, color=theme.muted)
+    if spec.bullets:
+        gap = 0.5
+        add_bullets(slide, spec.bullets, theme, left=theme.margin + photo_width + gap, top=BODY_TOP,
+                    width=full_width - photo_width - gap, height=body_height(theme))
+    add_source_line(slide, citations.in_text(fact_ids_on(spec)), theme)
+
+
+def add_picture_fit(slide, path: Path, *, left: float, top: float, width: float, height: float, centre: bool = True,
+                    middle: bool = False):
+    """Place a picture as large as fits in the box without stretching it: centred left-to-right if
+    `centre`, and top-to-bottom if `middle`."""
+    with Image.open(path) as image:
+        pixels_wide, pixels_high = image.size
+    scale = min(width / pixels_wide, height / pixels_high)
+    shown_width, shown_height = pixels_wide * scale, pixels_high * scale
+    if centre:
+        left += (width - shown_width) / 2
+    if middle:
+        top += (height - shown_height) / 2
+    return slide.shapes.add_picture(str(path), Inches(left), Inches(top), Inches(shown_width), Inches(shown_height))
+
+
+def set_alt_text(shape, text: str) -> None:
+    """What screen readers say for a picture."""
+    shape._element.xpath("./*[1]/p:cNvPr")[0].set("descr", text)

@@ -15,3 +15,5 @@ cache/
 logs/
 searxng/settings.yml
 M2-review.diff
+tools/
+.DS_Store
