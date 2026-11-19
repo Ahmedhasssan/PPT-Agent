@@ -15,6 +15,7 @@ If neither app can render the slides, the review is skipped and the report says 
 from __future__ import annotations
 
 import base64
+import json
 import shutil
 import subprocess
 import time
@@ -198,8 +199,10 @@ def without_picture(slide: Slide) -> Slide | None:
 
 
 def write_report(folder: Path, deck: Deck, fact_findings: list, visual: list[VisualFinding], visual_ran: bool,
-                 models: dict[str, str]) -> Path:
-    """review.md: everything the fact-check and the visual review found, and what was done."""
+                 models: dict[str, str], claims_checked: int = 0) -> Path:
+    """review.md: everything the fact-check and the visual review found, and what was done.
+    review.json: the same as totals, for scoring runs (pptagent evaluate)."""
+    write_totals(folder, fact_findings, visual, visual_ran, claims_checked)
     lines = [f"# Review: {deck.title}", "",
              f"Fact-checked by {models['checker']}; slides reviewed by {models['eyes']}.", ""]
     actions = [f.action for f in fact_findings]
@@ -228,6 +231,21 @@ def write_report(folder: Path, deck: Deck, fact_findings: list, visual: list[Vis
     path = folder / "review.md"
     path.write_text("\n".join(lines) + "\n")
     return path
+
+
+def write_totals(folder: Path, fact_findings: list, visual: list[VisualFinding], visual_ran: bool,
+                 claims_checked: int) -> None:
+    def count(prefix):
+        return sum(f.action.startswith(prefix) for f in fact_findings)
+    totals = {"claims_checked": claims_checked,
+              "partly": sum(f.verdict == "partly" for f in fact_findings),
+              "unsupported": sum(f.verdict == "unsupported" for f in fact_findings),
+              "removed": count("removed"), "corrected": count("corrected"),
+              "titles_rewritten": count("title rewritten"),
+              "visual_review_ran": visual_ran,
+              "layout_problems": sum(v.kind != "image_does_not_fit" for v in visual),
+              "pictures_removed": sum(v.kind == "image_does_not_fit" for v in visual)}
+    (folder / "review.json").write_text(json.dumps(totals, indent=2))
 
 
 def cell(text: str) -> str:

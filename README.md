@@ -23,12 +23,29 @@ uv run pptagent make "topic" [--audience "..."] [--slides 12] [--style IEEE|APA|
 uv run pptagent research "topic" [same options]   # research only -> factsheet.md
 uv run pptagent build <run folder> [--rewrite]    # deck.pptx from earlier research (deck.json is reused)
                                       # make and build fact-check and review the slides; --no-review skips that
+uv run pptagent serve                 # deck service for Open WebUI (see below)
+uv run pptagent evaluate [--only N]   # the test set: make and score decks for eval/topics.toml
+uv run pptagent evaluate --score <run folder>     # score one finished run
 uv run pptagent check                 # is everything ready?
 uv run pptagent privacy "some text"   # what the privacy filter finds, and what would be sent
 uv run pptagent audit                 # every request that has left this Mac
 uv run pptagent purge [--logs]        # delete downloaded pages (and the audit log)
 uv run pytest                         # tests (no network or models needed)
 ```
+
+## Using it from Open WebUI (and your phone)
+
+1. On the Mac, start the deck service and leave it running:
+   `uv run pptagent serve`. It listens only on this Mac (port 8765); the first start makes a
+   secret key in `serve.key`.
+2. In Open WebUI: **Workspace → Tools → +**, paste all of `openwebui/ppt_agent_tool.py`, save.
+3. Open the tool's settings (gear icon) and paste the key from `serve.key`.
+4. In a chat, turn the PPT-Agent tool on (the **+** / tools button under the message box) and ask,
+   e.g. "Make a presentation on microplastics in drinking water for the general public".
+   Progress shows above the answer; the finished `.pptx` comes back as a download link.
+   One deck is made at a time; others wait their turn. Works from the phone over Tailscale too.
+
+A topic containing personal details is stopped (there is no one at a terminal to ask).
 
 ## How the code fits together
 

@@ -55,6 +55,7 @@ class Finding:
 class FactCheck:
     deck: Deck
     findings: list[Finding] = field(default_factory=list)
+    claims: int = 0       # how many claims the checker gave a verdict on
 
 
 # ---------------------------------------------------------------- what a slide claims
@@ -155,6 +156,7 @@ def fact_check(llm, deck: Deck, facts: dict[str, Fact], log=print) -> FactCheck:
         if slide.kind == "takeaways" and not evidence:   # uncited takeaways: check them against the slides
             evidence = {"SLIDES": outline_text(deck)}
         verdicts = {v.claim: v for v in check_claims(llm, claims, evidence)}
+        result.claims += sum(1 for position in range(1, len(claims) + 1) if position in verdicts)
         findings = []
         for position, claim in enumerate(claims, start=1):
             verdict = verdicts.get(position)

@@ -5,6 +5,8 @@ The pptagent command.
                                          # research + write + build -> deck.pptx in output/
   uv run pptagent research "topic" [same options]   # research only -> a cited fact sheet
   uv run pptagent build <run folder> [--rewrite]    # deck.pptx from earlier research
+  uv run pptagent evaluate               # the test set: make and score decks for eval/topics.toml
+  uv run pptagent serve                  # local deck service for Open WebUI (127.0.0.1:8765)
   uv run pptagent check                  # is everything ready? (models, privacy filter, network)
   uv run pptagent privacy "some text"    # what the privacy filter finds and how it would send it
   uv run pptagent audit [-n 20]          # the last requests that left this Mac
@@ -222,6 +224,27 @@ def print_time_spent(llm, started: float) -> None:
         print(f"  {line}")
 
 
+def cmd_evaluate(cfg, args) -> int:
+    from .evaluate import evaluate, load_topics, score, summary_line
+    if args.score:
+        result = {"minutes": "?"} | score(args.score)
+        print(json.dumps(result, indent=2))
+        return 0
+    topics = load_topics()
+    if args.only:
+        topics = topics[args.only - 1:args.only]
+    print(f"Evaluation: {len(topics)} topic(s)")
+    report = evaluate(topics)
+    print(f"\nResults: {report}")
+    return 0
+
+
+def cmd_serve(cfg, args) -> int:
+    from .server import serve
+    serve(args.port)
+    return 0
+
+
 def cmd_build(cfg, args) -> int:
     folder = Path(args.folder).expanduser().resolve()
     if not (folder / "plan.json").exists():
@@ -271,11 +294,11 @@ def write_and_build(cfg, llm, folder: Path, rewrite: bool = False, review: bool 
         egress.close()
         save_deck(deck, folder)
 
-    fact_findings = []
+    fact_findings, claims_checked = [], 0
     if review:
         print("\nFact-checking ...")
         checked = fact_check(llm, deck, facts)
-        deck, fact_findings = checked.deck, checked.findings
+        deck, fact_findings, claims_checked = checked.deck, checked.findings, checked.claims
         print(f"  {len(fact_findings)} claim(s) flagged; details in review.md")
         save_deck(deck, folder)
 
@@ -294,7 +317,7 @@ def write_and_build(cfg, llm, folder: Path, rewrite: bool = False, review: bool 
             deck = reviewed
             save_deck(deck, folder)
             path = build_deck(deck, facts, sources, folder / "deck.pptx")
-        report = write_report(folder, deck, fact_findings, visual, ran, cfg.models)
+        report = write_report(folder, deck, fact_findings, visual, ran, cfg.models, claims_checked)
         print(f"  review: {report}")
     return path
 
@@ -405,6 +428,13 @@ def main() -> None:
     build.add_argument("--rewrite", action="store_true", help="write the slides again, even if deck.json exists")
     build.add_argument("--no-review", action="store_true", help="skip the fact-check and the visual review")
 
+    evaluate = commands.add_parser("evaluate", help="make and score the test-set decks")
+    evaluate.add_argument("--only", type=int, help="just this topic (1 = the first)")
+    evaluate.add_argument("--score", type=Path, metavar="FOLDER", help="score a finished run instead")
+
+    serve = commands.add_parser("serve", help="local deck service for Open WebUI")
+    serve.add_argument("--port", type=int, default=8765)
+
     check = commands.add_parser("check", help="check models, privacy filter and network rules")
     check.add_argument("--offline", action="store_true", help="skip the live internet requests")
     check.add_argument("--no-llm", action="store_true", help="skip the model privacy test")
@@ -426,6 +456,6 @@ def main() -> None:
     except config.ConfigError as e:
         sys.exit(f"config error: {e}")
 
-    handlers = {"make": cmd_make, "research": cmd_research, "build": cmd_build, "check": cmd_check, "privacy": cmd_privacy,
+    handlers = {"evaluate": cmd_evaluate, "serve": cmd_serve, "make": cmd_make, "research": cmd_research, "build": cmd_build, "check": cmd_check, "privacy": cmd_privacy,
                 "audit": cmd_audit, "purge": cmd_purge}
     sys.exit(handlers[args.command](cfg, args))
