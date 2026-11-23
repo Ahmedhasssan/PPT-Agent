@@ -16,7 +16,7 @@ from pydantic.json_schema import SkipJsonSchema
 from .facts import Fact
 
 MAX_BULLET_WORDS = 22
-MAX_NUMBER_CHARS = 14
+MAX_NUMBER_CHARS = 18   # e.g. "4.1 particles/L"
 MAX_LABEL_WORDS = 10
 MAX_TITLE_WORDS = 12
 MAX_POINTS = 8          # bars or points on one chart
@@ -41,6 +41,7 @@ SlideKind = Literal["title", "agenda", "section", "bullets", "key_numbers", "com
 class Bullet(BaseModel):
     text: str = Field(description=f"one short point, at most {MAX_BULLET_WORDS} words, no citation marks")
     fact_ids: list[str] = Field(description='ids of the facts this point is based on, e.g. ["F3", "F7"]')
+    detail: SkipJsonSchema[str] = ""   # a small second line, set by code (the agenda lists what each part covers)
 
     @model_validator(mode="before")
     @classmethod
@@ -197,7 +198,7 @@ class Slide(BaseModel):
     diagram: Diagram | None = Field(default=None, description="diagram slides only")
     image: ImageRequest | None = Field(default=None, description="image slides only")
     picture: SkipJsonSchema[Picture | None] = None   # the photo found for `image`; hidden from the writer model
-    notes: str = Field(default="", description="speaker notes: what to say, 2 to 5 sentences")
+    notes: str = Field(default="", description="speaker notes: what to say, 4 to 6 sentences")
 
     @field_validator("title")
     @classmethod

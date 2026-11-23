@@ -217,3 +217,41 @@ def test_library_knows_dois():
     lib = Library()
     lib.add(Source(url="https://doi.org/10.1/X", doi="10.1/X"), [])
     assert lib.has_doi("10.1/x")
+
+
+
+# ---------------------------------------------------------------- technical depth
+
+def test_free_full_text_prefers_a_pdf_and_turns_arxiv_pages_into_pdfs():
+    from pptagent.sources import free_full_text
+    assert free_full_text({"best_oa_location": {"pdf_url": "https://x.org/a.pdf"}}) == "https://x.org/a.pdf"
+    assert free_full_text({"open_access": {"oa_url": "http://arxiv.org/abs/2401.1"}}) == "https://arxiv.org/pdf/2401.1"
+    assert free_full_text({}) == ""
+
+
+def test_a_long_paper_is_read_where_its_methods_and_results_are():
+    from pptagent.facts import CHUNK, MAX_CHUNKS_TECHNICAL, technical_chunks
+    intro = "Background about the field. " * 400                 # about one chunk
+    filler = "General discussion of history and context. " * 250
+    method = "Our method uses a transformer architecture; training on a dataset gave these results. " * 120
+    text = intro + filler + filler + method + filler + "\nReferences\n" + ("[1] A paper. " * 2000)
+    chunks = technical_chunks(text)
+    assert len(chunks) <= MAX_CHUNKS_TECHNICAL and chunks[0].startswith("Background")
+    assert any("transformer architecture" in chunk for chunk in chunks[1:])
+    assert not any("[1] A paper." in chunk for chunk in chunks)         # the reference list is skipped
+
+
+def test_the_depth_the_user_chooses_wins():
+    from types import SimpleNamespace
+    from pptagent.plan import make_plan
+
+    class Planner:
+        def structured(self, role, prompt, cls, **kw):
+            self.prompt = prompt
+            return cls(title="T", audience="a", domain="science_engineering", slide_count=10, depth="general",
+                       sections=[{"title": "S", "purpose": "p", "question_ids": ["Q1"]}] * 2,
+                       questions=[{"id": f"Q{i}", "question": "?"} for i in range(1, 5)])
+    planner = Planner()
+    assert make_plan(planner, "VLA models", depth="technical").depth == "technical"
+    assert '"technical" (chosen by the user)' in planner.prompt
+    assert make_plan(planner, "VLA models").depth == "general"

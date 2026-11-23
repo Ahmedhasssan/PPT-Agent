@@ -4,7 +4,8 @@ Step 2: research. For each question in the plan:
     queries  the clerk model writes 2 web queries and 1 scholarly query
     search   SearXNG (web; one query limited to the past year) and OpenAlex (papers, last 5 years)
     rank     by trust tier, then search position; blogs only if nothing better was found
-    read     download and extract the text (several at once); papers use their abstract
+    read     download and extract the text (several at once); papers use their abstract, and for
+             a technical deck the first two open-access papers per search are read in full
     facts    the reader model pulls out facts with exact quotes (checked against the text)
 
 Then the lead model looks at what is still thin and asks for up to 4 more searches.
@@ -24,15 +25,16 @@ from .egress import Egress, EgressBlocked
 from .facts import Fact, extract_facts
 from .llm import LLMError
 from .plan import DeckPlan, Question
-from .reading import read_web_source
+from .reading import read_full_text, read_web_source
 from .sources import TIER_NAMES, Source, from_openalex, tier_for
 
 WEB_RESULTS_PER_QUERY = 8
 WEB_SOURCES_PER_QUESTION = 4
 PAPERS_PER_QUESTION = 3
 PAPER_YEARS = 5           # OpenAlex: papers from the last 5 years
-MAX_FOLLOW_UPS = 4
+MAX_FOLLOW_UPS = 6
 PARALLEL_DOWNLOADS = 6
+FULL_TEXTS_PER_SEARCH = 2   # technical decks: papers per search read in full (the rest by their abstract)
 
 
 @dataclass
@@ -83,14 +85,22 @@ QUERY_PROMPT = """Write search queries to answer this research question.
 Deck topic: {topic}
 Question: {question}
 
-- web: 2 short web search queries (3-8 words each), e.g. include an organisation that
-  publishes such data, or the word "statistics", "report" or the year {year}.
-- scholarly: 1 query of 3-6 key terms for a database of scientific papers.
+{hint}
 Write queries only, no explanations."""
+
+DATA_HINT = """- web: 2 short web search queries (3-8 words each), e.g. include an organisation that
+  publishes such data, or the word "statistics", "report" or the year {year}.
+- scholarly: 1 query of 3-6 key terms for a database of scientific papers."""
+
+EXPLAIN_HINT = """- web: 2 short web search queries (3-8 words each) that find a clear, trustworthy
+  explanation, e.g. add "explained", "how it works" or "guide", or name a university,
+  government agency or professional body that explains it.
+- scholarly: 1 query of 3-6 key terms plus the word "review", to find review papers."""
 
 
 def write_queries(llm, plan: DeckPlan, question: Question) -> Queries:
-    prompt = QUERY_PROMPT.format(topic=plan.topic, question=question.question, year=date.today().year)
+    hint = EXPLAIN_HINT if question.kind == "explain" else DATA_HINT.format(year=date.today().year)
+    prompt = QUERY_PROMPT.format(topic=plan.topic, question=question.question, hint=hint)
     return llm.structured("clerk", prompt, Queries, think=False, temperature=0, max_tokens=300)
 
 
@@ -119,11 +129,13 @@ def search_papers(egress: Egress, query: str) -> list[Source]:
         "filter": f"from_publication_date:{since}-01-01,has_abstract:true",
         "per-page": 10,
         "select": "id,doi,title,publication_date,type,authorships,primary_location,biblio,"
-                  "abstract_inverted_index,cited_by_count",
+                  "abstract_inverted_index,cited_by_count,open_access,best_oa_location",
     })
     response.raise_for_status()
     papers = [from_openalex(work, query) for work in response.json().get("results", [])]
-    return [p for p in papers if p is not None]
+    papers = [p for p in papers if p is not None]
+    egress.register(p.full_text_url for p in papers)   # links an API returned may be read
+    return papers
 
 
 def remove_duplicates(sources: list[Source]) -> list[Source]:
@@ -147,12 +159,13 @@ def pick_web_sources(candidates: list[Source], limit: int) -> list[Source]:
 # ---------------------------------------------------------------- one round of research
 
 def research_question(llm, egress: Egress, plan: DeckPlan, library: Library, cache_dir,
-                      web_queries: list[str], paper_query: str | None, log=print) -> None:
-    """Search, read and extract facts for one set of queries; results go into the library."""
+                      web_queries: list[str], paper_query: str | None, log=print, explain: bool = False) -> None:
+    """Search, read and extract facts for one set of queries; results go into the library.
+    For data questions the second web query only looks at the past year; explanations can be any age."""
     web: list[Source] = []
     for i, query in enumerate(web_queries):
         try:
-            web += search_web(egress, query, recent=(i == 1))
+            web += search_web(egress, query, recent=(i == 1 and not explain))
         except (httpx.HTTPError, EgressBlocked) as e:
             log(f"    web search failed ({query!r}): {e}")
     web = remove_duplicates(web)
@@ -168,21 +181,36 @@ def research_question(llm, egress: Egress, plan: DeckPlan, library: Library, cac
         except (httpx.HTTPError, EgressBlocked) as e:
             log(f"    paper search failed ({paper_query!r}): {e}")
 
-    # Download the web pages several at a time; papers already have their abstract.
+    # Download the web pages several at a time; papers already have their abstract. For a technical
+    # deck, the first papers with a free full-text copy are read in full (methods and results).
+    full = [p for p in papers if p.full_text_url][:FULL_TEXTS_PER_SEARCH] if plan.depth == "technical" else []
     with ThreadPoolExecutor(PARALLEL_DOWNLOADS) as pool:
         read = list(pool.map(lambda s: _try_read(egress, s, cache_dir, log), web))
+        bodies = list(pool.map(lambda p: _try_full_text(egress, p, cache_dir, log), full))
+    for paper, body in zip(full, bodies):
+        if body:
+            paper.text = f"{paper.text}\n\n{body}"
+            log(f"    full text read: {paper.title[:70]}")
     to_extract = [s for s in read if s is not None] + papers
 
     for source in to_extract:
         if source.doi and library.has_doi(source.doi):
             continue  # the same paper, already found another way (its DOI is only known after reading)
         try:
-            facts = extract_facts(llm, source, plan.questions)
+            facts = extract_facts(llm, source, plan.questions, technical=plan.depth == "technical")
         except LLMError as e:  # one bad answer should not end the whole run
             log(f"    skipped (reader failed): {source.title[:60]}: {e}")
             continue
         library.add(source, facts)
         log(f"    {len(facts):2d} facts  tier {source.tier}  {source.title[:70] or source.url}")
+
+
+def _try_full_text(egress, paper, cache_dir, log) -> str:
+    try:
+        return read_full_text(egress, paper.full_text_url, cache_dir)
+    except (httpx.HTTPError, EgressBlocked, ValueError, RuntimeError) as e:
+        log(f"    could not read the full text of {paper.title[:60]}: {type(e).__name__}")
+        return ""
 
 
 def _try_read(egress, source, cache_dir, log):
@@ -206,20 +234,22 @@ class FollowUps(BaseModel):
 
 
 REVIEW_PROMPT = """You are checking research coverage for a presentation: "{title}".
-Today's date: {today}. Below, each question with the facts found so far (source trust tier
-1 = journals/official, 2 = academic, 3 = news, 4 = other web).
+Today's date: {today}. Below, each question (with its kind) and the facts found so far (source
+trust tier 1 = journals/official, 2 = academic, 3 = news, 4 = other web).
 
 {coverage}
 
-Which questions still lack solid, recent facts (fewer than 2 facts from tier 1-3, or only old
-data)? For each, give one NEW search query that would find what is missing. At most
+Which questions are still thin?
+- an "explain" question: fewer than 2 facts that clearly explain it (any year is fine);
+- a "data" question: fewer than 2 facts from tier 1-3, or only old data.
+For each thin question, give one NEW search query that would find what is missing. At most
 {max_follow_ups} searches; return {{"searches": []}} if coverage is good."""
 
 
 def review_coverage(llm, plan: DeckPlan, library: Library) -> list[FollowUp]:
     lines = []
     for q in plan.questions:
-        lines.append(f"{q.id}: {q.question}")
+        lines.append(f"{q.id} ({q.kind}): {q.question}")
         facts = library.facts_for(q.id)
         if not facts:
             lines.append("   (no facts yet)")
@@ -240,17 +270,20 @@ def run_research(llm, egress: Egress, plan: DeckPlan, cache_dir, log=print) -> L
         log(f"\n{question.id}: {question.question}")
         queries = write_queries(llm, plan, question)
         log(f"    queries: {queries.web} | papers: {queries.scholarly!r}")
-        research_question(llm, egress, plan, library, cache_dir, queries.web, queries.scholarly, log)
+        research_question(llm, egress, plan, library, cache_dir, queries.web, queries.scholarly, log,
+                          explain=question.kind == "explain")
 
     log("\nReviewing coverage ...")
     follow_ups = review_coverage(llm, plan, library)
     if not follow_ups:
         log("    coverage is good, no follow-up searches")
+    kinds = {q.id: q.kind for q in plan.questions}
     for follow_up in follow_ups:
         log(f"\n{follow_up.question_id} follow-up: {follow_up.query!r} ({'papers' if follow_up.scholarly else 'web'})")
         research_question(llm, egress, plan, library, cache_dir,
                           web_queries=[] if follow_up.scholarly else [follow_up.query],
-                          paper_query=follow_up.query if follow_up.scholarly else None, log=log)
+                          paper_query=follow_up.query if follow_up.scholarly else None, log=log,
+                          explain=kinds[follow_up.question_id] == "explain")
     return library
 
 

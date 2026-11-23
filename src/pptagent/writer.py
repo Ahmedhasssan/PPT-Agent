@@ -1,10 +1,11 @@
 """
 Write the slides: the lead model turns the research into a Deck, one section at a time.
 
-Code builds the title, agenda and section slides; the model writes each section's content
-slides from that section's facts only, then the closing takeaways. Every answer is checked:
+Code builds the title, agenda and section slides. For each section the model first plans its
+slides (kind, idea and facts for each), then writes them one at a time from those facts only;
+then the closing takeaways. Short answers keep the model on track. Every slide is checked:
 slide rules by pydantic (slides.py), citations by check_citations. Problems go back to the
-model once; anything still broken is dropped rather than shown.
+model (twice at most); a slide still broken is dropped rather than shown.
 """
 from __future__ import annotations
 
@@ -12,91 +13,163 @@ import json
 import re
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Literal
 
 from pydantic import BaseModel, Field, ValidationError, field_validator
 
 from .facts import Fact, is_a_finding
-from .llm import LLMError
+from .llm import LLMError, json_part
 from .plan import DeckPlan, Section
-from .slides import MAX_TITLE_WORDS, Bullet, Deck, Slide, slide_problems
+from .slides import MAX_TITLE_WORDS, Bullet, Deck, Slide, fact_ids_on, slide_problems
 from .sources import Source
 
 MAX_FACTS_SHOWN = 40     # per section; more would crowd the prompt
 SECTION_KINDS = ("bullets", "key_numbers", "comparison", "chart", "diagram", "image")
 FIXED_SLIDES = 3         # title, agenda and takeaways (the builder adds references after these)
-MAX_PER_SECTION = 4      # the most content slides one section may have (as in SectionDraft)
+MAX_PER_SECTION = 5      # the most content slides one section may have
+MIN_PER_SECTION = 2      # and the fewest asked for
 PROCESS_WORDS = re.compile(r"\b(implement\w*|process\w*|steps?|how|timeline|history|adoption|mechanism\w*|"
                            r"pathway\w*|method\w*|procedure\w*|stages?|workflow\w*|cycle)\b", re.I)
 FIGURE = re.compile(r"\d+(\.\d+)?\s*(%|percent|per cent|\$|billion|million)|\$\s*\d", re.I)
-WRITING_SECONDS = 120   # a normal section takes 3-40 s; Ollama 0.40.16 sometimes stalls one answer for many minutes
-WRITING_TOKENS = 4000    # thinking is off for writing (it ran past 16000 tokens without answering);
-                         # an answer takes about 500 tokens, so this only stops a runaway
+# Thinking is off for writing (it ran past 16000 tokens without answering). One slide is about
+# 300-600 tokens and a section plan about 300; the caps only stop an answer that runs away
+# (asking for a whole section at once made flint ramble on for 8000 tokens). Every request sends
+# its JSON shape: without it flint writes out its reasoning instead of answering.
+OUTLINE_TOKENS, OUTLINE_SECONDS = 1500, 90
+SLIDE_TOKENS, SLIDE_SECONDS = 2000, 120
+WRITING_TOKENS, WRITING_SECONDS = 4000, 180   # the closing (takeaways)
+EXTRA_FACTS = 10        # other facts of the section shown to each slide, in case it needs one more
+MIN_POINTS = 4          # a bullets slide with fewer points looks thin (an image slide: 3)
+MIN_NOTE_WORDS = 50     # speaker notes shorter than this do not explain the slide
+THIN = "thin: "         # marks problems with slides that are kept anyway
+MAX_PICTURES = 4        # photos or illustrations per deck
+REPAIR_ROUNDS = 2       # the second round only when a slide is wrong, not merely thin
 TAKEAWAYS_TITLE = "Key takeaways"
 AGENDA_TITLE = "Agenda"
+AGENDA_DETAILS = 2      # slide titles shown under each agenda item
 
 
 class WriterError(Exception):
     pass
 
 
-class SectionDraft(BaseModel):
-    slides: list[Slide] = Field(min_length=1, max_length=4)
-
-    @field_validator("slides")
-    @classmethod
-    def content_kinds_only(cls, slides: list[Slide]) -> list[Slide]:
-        for slide in slides:
-            if slide.kind not in SECTION_KINDS:
-                raise ValueError(f"slide {slide.title!r} is a {slide.kind} slide; "
-                                 f"a section may only use {', '.join(SECTION_KINDS)}")
-        return slides
+# ---------------------------------------------------------------- one section: plan it, then slide by slide
 
 
-SECTION_PROMPT = """You are writing slides for a research presentation.
+class PlannedSlide(BaseModel):
+    kind: Literal["bullets", "key_numbers", "comparison", "chart", "diagram", "image"]
+    idea: str = Field(description="what this slide shows, in one sentence")
+    fact_ids: list[str] = Field(description="ids of the facts this slide uses")
+
+
+class SectionOutline(BaseModel):
+    slides: list[PlannedSlide]
+
+
+OUTLINE_PROMPT = """You are planning the slides of one section of a research presentation.
 
 Deck: "{deck_title}", for {audience}.
 This section: "{section_title}". Its purpose: {purpose}
-Write {low} to {high} slides for this section.{suggestion}
+It must answer these questions, each on at least one slide:
+{questions}
+{earlier}
+Facts you may use. Each line is: fact id | year | source trust (tier 1 is best) | fact
+{facts}
+
+Plan exactly {count} slides for this section.{first} For each slide give its kind, its idea
+(one sentence: what it shows) and the ids of the 2-6 facts it will use. Kinds:
+- bullets: 4-6 points that explain something or give evidence;
+- key_numbers: 2-4 striking numbers, each stated exactly in a fact;
+- comparison: two sides or two options, side by side;
+- chart: 3-8 comparable values in ONE unit, each from a fact;
+- diagram: how something works, a process, a timeline or a cycle (3-7 boxes);
+- image: a photo of the thing being discussed, with 2-4 points beside it.
+Teach first, then prove: start with what {audience} must understand, then the evidence.
+Make at least half of the slides visual (not bullets). Use each fact on one slide only. Skip
+facts that only give an example about one company, product or person. Prefer recent facts
+and tier 1-2 sources.
+Answer as JSON: {{"slides": [{{"kind": "...", "idea": "...", "fact_ids": ["F1", "F7"]}}, ...]}}"""
+
+
+KIND_RULES = {
+    "bullets": """A bullets slide: 4-6 points; every point lists the ids of the facts it is based on.
+Example: {"kind": "bullets", "title": "...", "bullets": [{"text": "...", "fact_ids": ["F3"]}, ...], "notes": "..."}""",
+    "key_numbers": """A key_numbers slide: 2-4 striking numbers, each with a short label and the ONE fact id
+it comes from. Copy each number exactly as its fact states it ("17.8%", not "18%"); at most 18
+characters, so put long units in the label. The numbers go in "numbers", not in "bullets".
+Example: {"kind": "key_numbers", "title": "...", "numbers": [{"value": "74.2%", "label": "had stomach
+side effects on semaglutide", "fact_id": "F99"}, ...], "notes": "..."}""",
+    "comparison": """A comparison slide: exactly 2 columns (e.g. benefits and risks, or option A and
+option B), each with a heading of at most 5 words and 3-5 cited points.
+Example: {"kind": "comparison", "title": "...", "columns": [{"heading": "Benefits", "bullets":
+[{"text": "...", "fact_ids": ["F4"]}, ...]}, {"heading": "Risks", "bullets": [...]}], "notes": "..."}""",
+    "chart": """A chart slide: 3-8 values in the SAME unit that are worth comparing, each from one fact,
+copied exactly. type "column" or "bar" to compare items, "line" for change over years, "range"
+for values with a 95% CI (give low and high too).
+Example: {"kind": "chart", "title": "...", "chart": {"type": "column", "unit": "% weight loss",
+"points": [{"label": "Semaglutide", "value": 14.9, "fact_id": "F12"}, ...]}, "notes": "..."}""",
+    "diagram": """A diagram slide: 3-7 short boxes (labels of at most 6 words, an optional detail of at most
+12 words) for how something works or a process ("steps"), dated events ("timeline") or a loop
+("cycle"). Boxes that state facts list their fact_ids.
+Example: {"kind": "diagram", "title": "...", "diagram": {"type": "steps", "nodes": [{"label":
+"Sunlight excites electrons", "detail": "...", "fact_ids": ["F2"]}, ...]}, "notes": "..."}""",
+    "image": """An image slide: a photo of the thing being discussed. Give a search query of 2-4 plain
+words naming what a camera would see ("solar panel on roof", "insulin pen"), not an idea
+("planning session", "productivity"); a caption of at most 15 words; and 3-4 cited points beside it.
+Example: {"kind": "image", "title": "...", "image": {"query": "insulin pen injection", "caption":
+"Most GLP-1 drugs are weekly injections"}, "bullets": [{"text": "...", "fact_ids": ["F5"]}, ...],
+"notes": "..."}""",
+}
+
+
+SLIDE_PROMPT = """You are writing one slide of a research presentation.
+
+Deck: "{deck_title}", for {audience}. Section: "{section_title}".
+This slide's idea: {idea}
 {earlier}
 Use ONLY these facts. Each line is: fact id | year | source trust (tier 1 is best) | fact
 {facts}
 
-Slide kinds:
-- bullets: 2-6 short points; every point lists the ids of the facts it is based on.
-- key_numbers: 2-4 striking numbers, each with a short label and the ONE fact id it comes
-  from. Copy each number exactly as its fact states it ("17.8%", not "18%"). The numbers go
-  in "numbers", not in "bullets". Example: {{"kind": "key_numbers", "title": "...", "numbers":
-  [{{"value": "74.2%", "label": "had stomach side effects on semaglutide", "fact_id": "F99"}}, ...]}}
-- comparison: exactly 2 columns (for example benefits and risks), 2-5 cited points each.
-- chart: 3-8 values in the SAME unit that are worth comparing, each from one fact, copied
-  exactly. type "column" or "bar" to compare items, "line" for change over years, "range"
-  for values with a 95% CI (give low and high too). Example: {{"kind": "chart", "title": "...",
-  "chart": {{"type": "column", "unit": "% weight loss", "points": [{{"label": "Semaglutide",
-  "value": 14.9, "fact_id": "F12"}}, ...]}}}}
-- diagram: 3-7 short boxes for a process ("steps"), dated events ("timeline") or a loop
-  ("cycle"); boxes that state facts list their fact_ids. Example: {{"kind": "diagram",
-  "title": "...", "diagram": {{"type": "steps", "nodes": [{{"label": "Recruit companies"}}, ...]}}}}
-- image: a real photo helps (a device, a place, an organism, a procedure). Give a search
-  query of 2-4 plain words naming what a camera would see ("office desk with laptop",
-  "insulin pen"), not an idea ("planning session", "productivity"); and a caption.
-  Add 2-4 cited points beside the photo. At most ONE image
-  slide per section. Example: {{"kind": "image", "title": "...", "image": {{"query":
-  "insulin pen injection", "caption": "Most GLP-1 drugs are weekly injections"}}}}
-Choose the kind that fits the facts: chart when 3+ facts give comparable numbers in one unit;
-key_numbers for 2-4 striking but unrelated numbers; comparison when the section weighs two
-sides; diagram for a process or timeline; bullets otherwise. Vary the kinds across slides.
-Where the facts allow it, make at least one slide in this section visual (chart, key_numbers,
-diagram or image) rather than only bullets.
+{kind_rule}
 
-Rules:
-- Say only what the cited facts support. Add nothing from your own knowledge.
-- Prefer recent facts and tier 1-2 sources. Do not repeat the same finding twice.
-- Every point carries something specific from its fact: a number, a named trial or drug,
-  or a direction of effect. No general statements such as "X is effective".
+{rules}
+Answer with the slide only, as JSON."""
+
+
+WRITING_RULES = """Rules:
+- Say only what these facts support. Add nothing from your own knowledge: no causes, dates,
+  years, comparisons or trends that the facts do not state. The facts win over the slide's
+  idea: if they do not fully support the idea, say what they do support.
+- A diagram's boxes and their order must come from the facts; if the facts give no order or
+  steps, do not invent one.
+- Every point carries something specific from its fact: a number, a named example, how or why
+  something happens, or a direction of effect. No general statements such as "X is effective".
 - No citation marks or fact ids in the text; put fact ids in fact_ids (or fact_id) only.
-- Points at most 22 words. Titles at most 12 words and state the finding, not the topic:
-  "Nausea is common; serious harms are rare", not "Risks and safety".
-- notes: 2-5 sentences the presenter can say, using only these facts."""
+- Points at most 22 words. The title has at most 12 words and states the finding, not the
+  topic: "Nausea is common; serious harms are rare", not "Risks and safety".
+- notes: 4-6 sentences (about 80-120 words) the presenter can say: explain the slide in plain
+  words, give the context behind its points, and say why it matters for {audience}. Use only
+  these facts."""
+
+
+REWRITE_PROMPT = """A fact-checker found claims on this slide of a research presentation ("{deck_title}",
+for {audience}) that its facts do not support:
+{reasons}
+
+The slide now:
+{slide}
+
+Its facts. Each line is: fact id: the fact (the source's own words)
+{facts}
+
+Write the slide again as a {kind} slide that says only what these facts support: correct or
+drop each claim above and keep what was right. If the facts cannot carry a {kind} slide (for
+example, they give no order of steps for a diagram), write a bullets slide instead.
+
+{kind_rule}
+
+{rules}
+Answer with the slide only, as JSON."""
 
 
 def section_facts(section: Section, facts: list[Fact], sources: dict[str, Source]) -> list[Fact]:
@@ -119,71 +192,231 @@ def fact_lines(facts: list[Fact], sources: dict[str, Source]) -> str:
     return "\n".join(lines)
 
 
-# ---------------------------------------------------------------- one section
-
-
 def write_section(llm, plan: DeckPlan, section: Section, facts: dict[str, Fact], sources: dict[str, Source],
                   low: int, high: int, log=print, earlier: list[Slide] | None = None,
                   visual: str = "") -> list[Slide]:
-    """The content slides for one section. Each slide is checked on its own; broken ones get one
-    chance to be fixed, and whichever answer has more good slides is kept."""
-    shown = section_facts(section, list(facts.values()), sources)
+    """The content slides for one section: first a short plan of up to `high` slides (kind, idea,
+    facts), then each slide written and checked on its own. (`low` is kept for the caller's
+    budget; a slide that cannot be made right is left out rather than shown.)"""
+    used = {fact_id for slide in earlier or [] for fact_id in fact_ids_on(slide)}
+    shown = [fact for fact in section_facts(section, list(facts.values()), sources) if fact.id not in used]
     if not shown:
         log(f"    no facts for {section.title!r}; section left out")
         return []
-    details = dict(deck_title=plan.title, audience=plan.audience, section_title=section.title,
-                   purpose=section.purpose, low=low, high=high, facts=fact_lines(shown, sources),
-                   earlier=already_said(earlier or []))
-    prompt = SECTION_PROMPT.format(**details, suggestion=suggestion_line(visual))
-    best = checked_answer(llm, prompt, facts, low)
-    if best.problems:  # one repair round, with the exact problems shown; the writer may now pick any kind
-        log(f"    {len(best.problems)} problem(s); asking for a fix")
-        free_choice = SECTION_PROMPT.format(**details, suggestion="")
-        retry = (f"{free_choice}\n\nYour previous answer had these problems:\n- " + "\n- ".join(best.problems)
-                 + "\n\nWrite all the slides for this section again, with these problems fixed.")
-        second = checked_answer(llm, retry, facts, low)
-        if len(second.slides) > len(best.slides):
-            best = second
-    for problem in best.problems:
-        log(f"    still a problem, left out: {problem}")
-    if len(best.slides) > high:  # the model may write more than asked; the deck must keep its length
-        kept = trim(best.slides, high)
-        extra = [f"{slide.kind}: {slide.title}" for slide in best.slides if slide not in kept]
-        log(f"    {len(extra)} slide(s) over this section's limit of {high}, left out: {extra}")
-        return kept
-    return best.slides
+    context = SectionContext(plan, section, shown, sources)
+    outline = plan_section(llm, context, high, visual, earlier or [], log)
+    log(f"    planned: {', '.join(planned.kind for planned in outline)}")
+    slides: list[Slide] = []
+    for number, planned in enumerate(outline, start=1):
+        slide = write_slide(llm, context, planned, facts, (earlier or []) + slides, log)
+        if slide is None:
+            log(f"    slide {number} ({planned.kind}) left out: it could not be made right")
+        else:
+            slides.append(slide)
+    return slides
 
 
-def trim(slides: list[Slide], limit: int) -> list[Slide]:
-    """Keep `limit` slides in their order, cutting plain bullet slides first so charts, numbers,
-    diagrams and photos (which carry the most) survive."""
-    kept = list(slides)
-    while len(kept) > limit:
-        bullets = [slide for slide in kept if slide.kind == "bullets"]
-        kept.remove(bullets[-1] if bullets else kept[-1])
+@dataclass
+class SectionContext:
+    """What every prompt of one section needs to know."""
+    plan: DeckPlan
+    section: Section
+    shown: list[Fact]                 # this section's facts, best first
+    sources: dict[str, Source]
+
+    def questions(self) -> str:
+        return "\n".join(f"- {q.question}" for q in self.plan.questions if q.id in self.section.question_ids)
+
+
+# ---------------------------------------------------------------- planning a section
+
+
+def plan_section(llm, context: SectionContext, count: int, visual: str, earlier: list[Slide], log=print) -> list[PlannedSlide]:
+    """Which slides this section gets: kind, idea and facts for each. Code makes sure the
+    suggested visual comes first, at most `count` slides are kept, and only real fact ids are used."""
+    first = f" Make the first slide a {visual} slide." if visual else ""
+    prompt = OUTLINE_PROMPT.format(deck_title=context.plan.title, audience=context.plan.audience,
+                                   section_title=context.section.title, purpose=context.section.purpose,
+                                   questions=context.questions(), earlier=already_said(earlier),
+                                   facts=fact_lines(context.shown, context.sources), count=count, first=first)
+    outline = []
+    for attempt in (1, 2):   # one more try before falling back to a simple plan
+        try:
+            reply = llm.chat("lead", [{"role": "user", "content": prompt}], schema=SectionOutline.model_json_schema(),
+                             think=False, max_tokens=OUTLINE_TOKENS, timeout=OUTLINE_SECONDS)
+            outline = SectionOutline.model_validate(read_json(reply.text)).slides
+            break
+        except (LLMError, ValueError) as e:
+            log(f"    could not plan the section ({type(e).__name__})" + ("; trying again" if attempt == 1 else
+                                                                         "; using a simple plan"))
+    return checked_outline(outline, context.shown, count, visual)
+
+
+def checked_outline(outline: list[PlannedSlide], shown: list[Fact], count: int, visual: str) -> list[PlannedSlide]:
+    """The model's plan made safe: real fact ids only, each on one slide (so no finding is repeated),
+    at most `count` slides, the visual first.
+    Without a usable plan, the facts are shared out over plain slides."""
+    known = {fact.id for fact in shown}
+    kept, taken = [], set()
+    for planned in outline:
+        planned.fact_ids = [fact_id for fact_id in dict.fromkeys(planned.fact_ids)   # real, and not on an earlier slide
+                            if fact_id in known and fact_id not in taken]
+        taken |= set(planned.fact_ids)
+        if planned.fact_ids:
+            kept.append(planned)
+    if not kept:
+        kept = simple_outline(shown, count)
+    kept = kept[:count]
+    if visual:
+        wanted = next((planned for planned in kept if planned.kind == visual), None)
+        if wanted is None:
+            kept[0] = kept[0].model_copy(update={"kind": visual})
+        else:
+            kept.remove(wanted)
+            kept.insert(0, wanted)
     return kept
 
 
-def suggest_visual(section: Section, shown: list[Fact], already: list[str]) -> str:
-    """A visual slide kind to ask for in this section, or "" to leave the choice to the writer.
+def simple_outline(shown: list[Fact], count: int) -> list[PlannedSlide]:
+    """A plan without the model: the facts shared out in order over `count` bullets slides."""
+    count = max(1, min(count, len(shown) // 2 or 1))
+    size = -(-len(shown) // count)   # facts per slide, rounded up
+    return [PlannedSlide(kind="bullets", idea="the main findings of these facts",
+                         fact_ids=[fact.id for fact in shown[i:i + size]])
+            for i in range(0, size * count, size) if shown[i:i + size]]
 
-    diagram  when the section is about a process (implementation, steps, timeline, ...)
-    image    one photo per deck, in the first section (it sets the scene)
+
+# ---------------------------------------------------------------- writing one slide
+
+
+def write_slide(llm, context: SectionContext, planned: PlannedSlide, facts: dict[str, Fact],
+                earlier: list[Slide], log=print) -> Slide | None:
+    """One slide as planned, checked; mistakes go back to the model (REPAIR_ROUNDS times), a slide
+    that is only thin gets one try to be fuller. A visual slide that cannot be made right is
+    tried once more as a bullets slide; None if even that fails."""
+    slide = attempt_slide(llm, context, planned, facts, earlier, log)
+    if slide is None and planned.kind != "bullets":
+        log(f"    {planned.kind} slide did not work; trying it as a bullets slide")
+        slide = attempt_slide(llm, context, planned.model_copy(update={"kind": "bullets"}), facts, earlier, log)
+    return slide
+
+
+def attempt_slide(llm, context: SectionContext, planned: PlannedSlide, facts: dict[str, Fact],
+                  earlier: list[Slide], log=print) -> Slide | None:
+    prompt = slide_prompt(context, planned, earlier)
+    best, problems = ask_for_slide(llm, prompt, planned.kind, facts)
+    thin_retry_done = False
+    for _ in range(REPAIR_ROUNDS):
+        wrong = [p for p in problems if not p.startswith(THIN)]
+        if not problems or (not wrong and thin_retry_done):
+            break
+        thin_retry_done = thin_retry_done or not wrong
+        retry = (f"{prompt}\n\nYour previous answer had these problems:\n- "
+                 + "\n- ".join(p.removeprefix(THIN) for p in problems)
+                 + "\n\nWrite the slide again with these problems fixed. Where a number does not match its "
+                   "fact, copy it exactly from the fact or leave that number out.")
+        slide, new_problems = ask_for_slide(llm, retry, planned.kind, facts)
+        if slide is not None and (best is None or len(new_problems) <= len(problems)):
+            best, problems = slide, new_problems
+        elif best is None:
+            problems = new_problems
+    if best is not None:
+        for problem in problems:
+            log(f"    kept, though still thin: {problem.removeprefix(THIN)}")
+    return best
+
+
+def slide_prompt(context: SectionContext, planned: PlannedSlide, earlier: list[Slide]) -> str:
+    """The prompt for one slide: its planned facts first, then the rest of the section's facts
+    (a chart or a comparison may need one more)."""
+    used = {fact_id for slide in earlier for fact_id in fact_ids_on(slide)}
+    planned_facts = [fact for fact in context.shown if fact.id in planned.fact_ids]
+    others = [fact for fact in context.shown if fact.id not in planned.fact_ids and fact.id not in used][:EXTRA_FACTS]
+    facts = fact_lines(planned_facts, context.sources)
+    if others:
+        facts += "\nAlso available if needed:\n" + fact_lines(others, context.sources)
+    return SLIDE_PROMPT.format(deck_title=context.plan.title, audience=context.plan.audience,
+                               section_title=context.section.title, idea=planned.idea,
+                               earlier=already_said(earlier), facts=facts, kind_rule=KIND_RULES[planned.kind],
+                               rules=WRITING_RULES.format(audience=context.plan.audience))
+
+
+def read_json(text: str):
+    """The JSON in a model's answer. flint sometimes repeats a key with an empty value at the end
+    ({"slides": [...], "slides": []}); normally the last copy wins, so here the first filled one does."""
+    def first_filled(pairs):
+        result = {}
+        for key, value in pairs:
+            if key not in result or (not result[key] and value):
+                result[key] = value
+        return result
+    return json.loads(json_part(text), object_pairs_hook=first_filled)
+
+
+def ask_for_slide(llm, prompt: str, kind: str, facts: dict[str, Fact]) -> tuple[Slide | None, list[str]]:
+    """Ask for one slide: (the slide if it passed every check, else None; what is wrong or thin)."""
+    try:
+        reply = llm.chat("lead", [{"role": "user", "content": prompt}], schema=Slide.model_json_schema(),
+                         think=False, max_tokens=SLIDE_TOKENS, timeout=SLIDE_SECONDS)
+        item = read_json(reply.text)
+    except LLMError as e:
+        return None, [f"no answer from the model: {e}"]
+    except ValueError:
+        return None, ["the answer was not one slide as JSON"]
+    if isinstance(item, dict) and isinstance(item.get("slides"), list) and item["slides"]:
+        item = item["slides"][0]          # a list of one slide is fine too
+    if isinstance(item, dict):
+        item = {**item, "kind": item.get("kind") or kind}
+    try:
+        slide = Slide.model_validate(rescue_kind(item))
+    except ValidationError as e:
+        return None, ["; ".join(error["msg"] for error in e.errors())]
+    if slide.kind not in (kind, "bullets"):   # rescue_kind may turn a mislabelled slide into bullets
+        return None, [f"this must be a {kind} slide, not a {slide.kind} slide"]
+    citation_problems = slide_problems(1, slide, facts)
+    if citation_problems:
+        return None, citation_problems
+    return slide, thin_parts(1, slide)
+
+
+def rewrite_slide(llm, deck: Deck, slide: Slide, reasons: list[str], facts: dict[str, Fact]) -> Slide | None:
+    """The slide written again so it says only what its facts support, given the fact-checker's
+    reasons; None if no good slide came back (then the fact-check removes what it must)."""
+    if slide.kind not in KIND_RULES:
+        return None
+    cited = [facts[fact_id] for fact_id in fact_ids_on(slide) if fact_id in facts]
+    if not cited:
+        return None
+    prompt = REWRITE_PROMPT.format(
+        deck_title=deck.title, audience=deck.audience, reasons="\n".join(f"- {reason}" for reason in reasons),
+        slide=outline_of([slide]), kind=slide.kind, kind_rule=KIND_RULES[slide.kind],
+        facts="\n".join(f'{fact.id}: {fact.claim} (the source: "{fact.quote}")' for fact in cited),
+        rules=WRITING_RULES.format(audience=deck.audience))
+    rewritten, problems = ask_for_slide(llm, prompt, slide.kind, facts)
+    if rewritten is None:
+        return None
+    return rewritten.model_copy(update={"picture": slide.picture} if rewritten.kind == "image" else {})
+
+
+def suggest_visual(section: Section, shown: list[Fact], already: list[str], explains: bool = False) -> str:
+    """The visual slide kind to start this section with, so every section has one.
+    (The writer is also asked for at least one more visual, so numbers still get their charts.)
+
+    image    the first section (a photo sets the scene)
+    diagram  the first section after it that explains how something works or is a process
+    image    every other section, up to MAX_PICTURES photos per deck
     chart    when 3+ of its facts give percentages or money figures (alternating with key_numbers)
+    image    otherwise
     """
-    if PROCESS_WORDS.search(f"{section.title} {section.purpose}") and "diagram" not in already:
-        return "diagram"
     if not already:
         return "image"
+    if "diagram" not in already and (explains or PROCESS_WORDS.search(f"{section.title} {section.purpose}")):
+        return "diagram"
+    if already[-1] != "image" and already.count("image") < MAX_PICTURES:
+        return "image"
     if sum(1 for fact in shown if FIGURE.search(fact.claim)) >= 3:
-        return "key_numbers" if already and already[-1] == "chart" else "chart"
-    return ""
-
-
-def suggestion_line(visual: str) -> str:
-    if not visual:
-        return ""
-    return f"\nMake the first slide of this section a {visual} slide."
+        return "key_numbers" if already[-1] == "chart" else "chart"
+    return "image" if already.count("image") < MAX_PICTURES else ""
 
 
 def already_said(earlier: list[Slide]) -> str:
@@ -196,63 +429,39 @@ def already_said(earlier: list[Slide]) -> str:
 def rescue_kind(item: dict) -> dict:
     """flint sometimes labels a list of points as key_numbers but puts them in "bullets" and
     leaves "numbers" empty. The points themselves are fine, so the slide becomes a bullets slide."""
-    if isinstance(item, dict) and item.get("kind") == "key_numbers" and not item.get("numbers") and item.get("bullets"):
+    if not isinstance(item, dict) or not item.get("bullets"):
+        return item
+    if item.get("kind") == "key_numbers" and not item.get("numbers"):
+        return {**item, "kind": "bullets"}
+    if item.get("kind") in ("title", "agenda", "section", "takeaways"):   # only code makes these slides
         return {**item, "kind": "bullets"}
     return item
 
 
-@dataclass
-class Answer:
-    slides: list[Slide]   # slides that passed every check
-    problems: list[str]   # what was wrong with the rest
-
-
-def checked_answer(llm, prompt: str, facts: dict[str, Fact], low: int) -> Answer:
-    """Ask once and keep only the slides that pass every check (shape, length, citations)."""
-    try:
-        slides, problems = ask_for_slides(llm, prompt)
-    except LLMError as e:
-        return Answer([], [f"no answer from the model: {e}"])
-    good = []
-    for position, slide in enumerate(slides, start=1):
-        citation_problems = slide_problems(position, slide, facts)
-        if citation_problems:
-            problems += citation_problems
-        else:
-            good.append(slide)
-    if len(good) < low:
-        problems.append(f"this section needs at least {low} good slides; {len(good)} passed the checks")
-    return Answer(good, problems)
-
-
-def ask_for_slides(llm, prompt: str) -> tuple[list[Slide], list[str]]:
-    """Ask for a section's slides and check each one on its own: (the good slides, problems with the rest)."""
-    reply = llm.chat("lead", [{"role": "user", "content": prompt}], schema=SectionDraft.model_json_schema(),
-                     think=False, max_tokens=WRITING_TOKENS, timeout=WRITING_SECONDS)
-    try:
-        items = json.loads(reply.text)["slides"]
-    except (ValueError, KeyError, TypeError):
-        return [], ['the answer was not JSON with a "slides" list']
-    good, problems = [], []
-    for position, item in enumerate(items[:MAX_PER_SECTION], start=1):
-        try:
-            slide = Slide.model_validate(rescue_kind(item))
-        except ValidationError as e:
-            problems.append(f"slide {position}: " + "; ".join(error["msg"] for error in e.errors()))
-            continue
-        if slide.kind not in SECTION_KINDS:
-            problems.append(f"slide {position}: a section may only use {', '.join(SECTION_KINDS)}")
-            continue
-        good.append(slide)
-    return good, problems
+def thin_parts(position: int, slide: Slide) -> list[str]:
+    """What makes a correct slide too thin: few points, or notes too short to explain it."""
+    thin = []
+    if slide.kind == "bullets" and len(slide.bullets) < MIN_POINTS:
+        thin.append(f"{THIN}slide {position} ({slide.title!r}) has only {len(slide.bullets)} points; give {MIN_POINTS}-6")
+    if slide.kind == "image" and len(slide.bullets) < MIN_POINTS - 1:
+        thin.append(f"{THIN}slide {position} ({slide.title!r}) has only {len(slide.bullets)} points beside the "
+                    f"photo; give {MIN_POINTS - 1}-4")
+    if slide.kind == "comparison" and any(len(column.bullets) < 3 for column in slide.columns):
+        thin.append(f"{THIN}slide {position} ({slide.title!r}): give each column 3-5 points")
+    if len(slide.notes.split()) < MIN_NOTE_WORDS:
+        thin.append(f"{THIN}slide {position} ({slide.title!r}): the notes are too short; write 80-120 words that "
+                    "explain the slide")
+    return thin
 
 
 # ---------------------------------------------------------------- sharing out the slides
 
 
 def uses_dividers(plan: DeckPlan) -> bool:
-    """Section dividers only when, after adding them, every section still has room for 2 content slides."""
-    return plan.slide_count - FIXED_SLIDES >= 3 * len(plan.sections)
+    """Section dividers only when, after adding them, every section still has room for 3 content slides
+    (dividers carry no content, so they must not crowd it out)."""
+    sections = len(plan.sections)
+    return plan.slide_count - FIXED_SLIDES - sections >= 3 * sections
 
 
 def slide_budget(plan: DeckPlan, facts: list[Fact]) -> list[tuple[int, int]]:
@@ -264,8 +473,9 @@ def slide_budget(plan: DeckPlan, facts: list[Fact]) -> list[tuple[int, int]]:
                for section in plan.sections]
     budget = []
     for weight in weights:
-        share = available * weight / sum(weights)
-        most = min(MAX_PER_SECTION, max(1, round(share)))
+        # half the slides shared equally (every section matters), half by how many facts it has
+        share = available * (0.5 / len(weights) + 0.5 * weight / sum(weights))
+        most = min(MAX_PER_SECTION, max(MIN_PER_SECTION, round(share)))
         budget.append((max(1, most - 1), most))
     return budget
 
@@ -342,13 +552,14 @@ def write_deck(llm, plan: DeckPlan, facts: dict[str, Fact], sources: dict[str, S
     dividers = uses_dividers(plan)
     body, content, covered, visuals = [], [], [], []
     for section, (low, high) in zip(plan.sections, budget):
-        visual = suggest_visual(section, section_facts(section, list(facts.values()), sources), visuals)
+        explains = any(q.kind == "explain" for q in plan.questions if q.id in section.question_ids)
+        visual = suggest_visual(section, section_facts(section, list(facts.values()), sources), visuals, explains)
         visuals.append(visual)
         log(f"\n{section.title}: asking for {low}-{high} slide(s)" + (f", starting with a {visual}" if visual else ""))
         slides = write_section(llm, plan, section, facts, sources, low, high, log, earlier=content, visual=visual)
         if not slides:
             continue
-        covered.append(section.title)
+        covered.append((section.title, [slide.title for slide in slides]))
         if dividers:
             body.append(Slide(kind="section", title=fit_words(section.title, MAX_TITLE_WORDS)))
         body += slides
@@ -362,12 +573,18 @@ def write_deck(llm, plan: DeckPlan, facts: dict[str, Fact], sources: dict[str, S
     slides = [title]
     if len(covered) >= 2:   # an agenda of one item is not an agenda
         slides.append(Slide(kind="agenda", title=AGENDA_TITLE,
-                            bullets=[Bullet(text=name, fact_ids=[]) for name in covered]))
+                            bullets=[Bullet(text=name, fact_ids=[], detail=agenda_detail(titles))
+                                     for name, titles in covered]))
     slides += body
     if takeaways:
         slides.append(takeaways)
     return Deck(title=plan.title, subtitle=subtitle, audience=plan.audience,
                 citation_style=plan.citation_style, slides=slides)
+
+
+def agenda_detail(titles: list[str]) -> str:
+    """What one part of the deck covers, for its agenda line: its first slide titles, shortened."""
+    return " · ".join(fit_words(title, 7) for title in titles[:AGENDA_DETAILS])
 
 
 def fit_words(text: str, limit: int) -> str:

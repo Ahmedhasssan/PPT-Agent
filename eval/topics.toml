@@ -5,28 +5,23 @@
 field = "medicine"
 topic = "GLP-1 receptor agonists for obesity: benefits and risks"
 audience = "general practitioners"
-slides = 10
 
 [[topic]]
 field = "engineering"
 topic = "Perovskite solar cells: progress toward commercial use"
 audience = "engineering students"
-slides = 10
 
 [[topic]]
 field = "economics"
 topic = "The four-day work week: results of company trials"
 audience = "HR managers"
-slides = 10
 
 [[topic]]
 field = "environment"
 topic = "Microplastics in drinking water"
 audience = "the general public"
-slides = 10
 
 [[topic]]
 field = "computing"
 topic = "Small language models running on phones and laptops"
 audience = "software developers"
-slides = 10

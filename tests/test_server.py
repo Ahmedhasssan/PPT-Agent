@@ -15,7 +15,7 @@ class FakeService:
     def __init__(self, tmp_path):
         self.jobs, self.tmp_path = {}, tmp_path
 
-    def add(self, topic, audience="", slides=0, style=""):
+    def add(self, topic, audience="", slides=0, style="", depth=""):
         job = server.Job("abc123", topic, audience, slides, style, status="done",
                          deck=str(self.tmp_path / "run" / "deck.pptx"))
         Path(job.deck).parent.mkdir(parents=True)
@@ -62,3 +62,26 @@ def test_bad_requests(running):
     base, _ = running
     assert call(f"{base}/decks", "POST", {"audience": "x"})[0] == 400
     assert call(f"{base}/decks/nope")[0] == 404
+
+
+def test_the_same_request_again_gets_the_same_job(monkeypatch):
+    monkeypatch.setattr(server.threading, "Thread", lambda **kw: type("T", (), {"start": lambda self: None})())
+    service = server.DeckService()
+    first = service.add("Solar power", "students", 12, "IEEE")
+    assert service.add("Solar power", "students", 12, "IEEE") is first          # waiting: same job
+    first.status, first.finished = "done", server.time.time()
+    assert service.add("Solar power", "students", 12, "IEEE") is first          # just finished: same deck
+    first.finished -= 11 * 60
+    assert service.add("Solar power", "students", 12, "IEEE") is not first      # an hour later: a new deck
+    assert service.add("Wind power", "students", 12, "IEEE") is not first
+
+
+def test_the_tool_reads_any_slide_number():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("tool", server.PROJECT / "openwebui" / "ppt_agent_tool.py")
+    tool = importlib.util.module_from_spec(spec)
+    try:
+        spec.loader.exec_module(tool)
+    except ModuleNotFoundError:        # aiohttp is only installed inside Open WebUI
+        pytest.skip("aiohttp not installed here")
+    assert [tool.whole_number(v) for v in (12, "12", "12.0", " 15 slides", "", None, "many")] == [12, 12, 12, 15, 0, 0, 0]

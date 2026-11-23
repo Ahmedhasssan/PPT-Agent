@@ -17,7 +17,9 @@ from __future__ import annotations
 import argparse
 import json
 import re
+import os
 import shutil
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -36,7 +38,7 @@ from .slides import check_citations
 from .factcheck import fact_check
 from .images import find_images
 from .review import visual_review, write_report
-from .writer import load_deck, load_research, save_deck, write_deck
+from .writer import load_deck, load_research, rewrite_slide, save_deck, write_deck
 
 # What each role needs its model to support
 REQUIRED = {
@@ -196,9 +198,11 @@ def research_topic(cfg, llm, args) -> Path | None:
             return None
 
     print("\nPlanning ...")
-    plan = make_plan(llm, topic, audience=audience, slides=args.slides, style=args.style)
+    plan = make_plan(llm, topic, audience=audience, slides=args.slides, style=args.style,
+                     depth=getattr(args, "depth", None))
     print(f"  {plan.title}")
-    print(f"  audience: {plan.audience} | {plan.slide_count} slides | {plan.citation_style} citations ({plan.domain})")
+    print(f"  audience: {plan.audience} | {plan.slide_count} slides | {plan.citation_style} citations "
+          f"({plan.domain}) | {plan.depth} depth")
     for q in plan.questions:
         print(f"  {q.id}: {q.question}")
 
@@ -297,7 +301,8 @@ def write_and_build(cfg, llm, folder: Path, rewrite: bool = False, review: bool 
     fact_findings, claims_checked = [], 0
     if review:
         print("\nFact-checking ...")
-        checked = fact_check(llm, deck, facts)
+        checked = fact_check(llm, deck, facts,
+                             rewrite=lambda slide, reasons: rewrite_slide(llm, deck, slide, reasons, facts))
         deck, fact_findings, claims_checked = checked.deck, checked.findings, checked.claims
         print(f"  {len(fact_findings)} claim(s) flagged; details in review.md")
         save_deck(deck, folder)
@@ -407,8 +412,22 @@ def add_topic_options(parser) -> None:
     """The options `make` and `research` share."""
     parser.add_argument("topic")
     parser.add_argument("--audience", help="who the deck is for (default: the model decides)")
-    parser.add_argument("--slides", type=int, help="number of slides (default: the model decides, 8-15)")
+    parser.add_argument("--slides", type=int, help="number of slides (default: the model decides, 15-20)")
     parser.add_argument("--style", choices=STYLES, help="citation style (default: chosen from the topic's field)")
+    parser.add_argument("--depth", choices=["general", "technical"],
+                        help="technical: deep detail for specialists (default: chosen from the audience)")
+
+
+LONG_COMMANDS = ("make", "research", "build", "evaluate")   # these take many minutes
+
+
+def stay_awake() -> None:
+    """Keep the Mac from going to sleep while this command runs (a deck left running at night
+    otherwise pauses until morning). macOS's own `caffeinate` lets go when this process ends;
+    the screen may still turn off."""
+    if shutil.which("caffeinate"):
+        subprocess.Popen(["caffeinate", "-i", "-w", str(os.getpid())],
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
 def main() -> None:
@@ -456,6 +475,8 @@ def main() -> None:
     except config.ConfigError as e:
         sys.exit(f"config error: {e}")
 
+    if args.command in LONG_COMMANDS:
+        stay_awake()
     handlers = {"evaluate": cmd_evaluate, "serve": cmd_serve, "make": cmd_make, "research": cmd_research, "build": cmd_build, "check": cmd_check, "privacy": cmd_privacy,
                 "audit": cmd_audit, "purge": cmd_purge}
     sys.exit(handlers[args.command](cfg, args))

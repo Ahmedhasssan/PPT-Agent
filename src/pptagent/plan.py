@@ -20,11 +20,15 @@ STYLE_FOR_DOMAIN = {
     "business_humanities": "Harvard",
 }
 STYLES = ["IEEE", "APA", "Harvard"]
+MAX_QUESTIONS = 16
 
 
 class Question(BaseModel):
-    id: str = Field(pattern=r"^Q[1-9]$", description='"Q1", "Q2", ...')
+    id: str = Field(pattern=r"^Q([1-9]|1[0-6])$", description='"Q1", "Q2", ...')
     question: str = Field(description="a specific question the slides need answered with facts")
+    # explain: what something is, how it works, why it matters (background, any year is fine)
+    # data:    the latest figures, findings and trends
+    kind: Literal["explain", "data"] = "data"
 
 
 class Section(BaseModel):
@@ -38,9 +42,12 @@ class PlanDraft(BaseModel):
     title: str
     audience: str
     domain: Literal["science_engineering", "health_social", "business_humanities"]
+    # technical: specialists (engineers, researchers, clinicians, developers) who want how things
+    # work in detail; general: everyone else
+    depth: Literal["general", "technical"] = "general"
     slide_count: int = Field(ge=5, le=30)
     sections: list[Section] = Field(min_length=2, max_length=8)
-    questions: list[Question] = Field(min_length=4, max_length=8)
+    questions: list[Question] = Field(min_length=4, max_length=MAX_QUESTIONS)
 
     @model_validator(mode="after")
     def sections_use_real_questions(self):
@@ -72,27 +79,55 @@ Write:
 - the audience: a short phrase of at most 8 words, with no explanation (use the one given,
   or the most likely one), e.g. "business and HR leaders";
 - the domain: science_engineering, health_social or business_humanities;
+- the depth: {depth_rule};
 - {slides_rule};
-- 2 to 8 sections that tell a logical story;
-- 4 to 8 research questions (ids Q1, Q2, ...) that the slides need answered with facts,
-  statistics or recent findings. Each asks one thing, in plain searchable words. Where
-  numbers matter, ask for the latest available figures (for example "What is the latest
-  record efficiency of ...?" or "How has ... changed since {since}?"), not for one exact year.
+- 4 to 6 sections that tell a logical story: start from what the audience must understand
+  first (what it is, how it works), then the evidence, then what it means for them;
+- research questions (ids Q1, Q2, ...): 2 or 3 for EVERY section, {questions} in total. Each asks
+  one thing, in plain searchable words, and has a kind:
+  - "explain": what something is, how it works, why it happens or matters, how two things
+    differ (e.g. "How does a heat pump move heat from outside air?");
+  - "data": the latest figures, findings or trends. Ask for the latest available figures
+    (e.g. "What is the latest record efficiency of ...?" or "How has ... changed since
+    {since}?"), not for one exact year.
+  Every section needs at least one "explain" question and at least one "data" question, so
+  the slides can both teach the idea and show the evidence.
+  If the depth is "technical", ask what a specialist wants to know, not the basics:
+  - how it works inside: architecture, components, algorithms, mechanisms, step by step;
+  - named systems, methods or products and how they differ from each other;
+  - training data, materials, parameters, compute, doses or settings;
+  - results with their setup: which benchmark, trial or test, which metric, which conditions;
+  - failure modes, limitations, trade-offs and open problems.
+  At most one "What is ...?" question, and no counting questions ("How many ... released?").
 Every section lists the ids of the questions it uses."""
 
 
+def questions_for(slides: int | None) -> str:
+    """How many research questions to ask for: about one per content slide."""
+    if not slides:
+        return "10 to 16"
+    most = max(6, min(MAX_QUESTIONS, slides))
+    return f"{max(6, most - 3)} to {most}"
+
+
 def make_plan(llm, topic: str, *, audience: str | None = None, slides: int | None = None,
-              style: str | None = None) -> DeckPlan:
+              style: str | None = None, depth: str | None = None) -> DeckPlan:
     today = date.today()
     prompt = PLAN_PROMPT.format(
         topic=topic,
         audience=audience or "not given",
         slides=slides or "your choice",
-        slides_rule=f"slide_count = {slides}" if slides else "a slide count between 8 and 15",
+        slides_rule=f"slide_count = {slides}" if slides else "a slide count between 15 and 20",
         today=today.isoformat(),
         since=today.year - 5,
+        questions=questions_for(slides),
+        depth_rule=f'"{depth}" (chosen by the user)' if depth else
+                   '"technical" if the audience are specialists (engineers, researchers, clinicians, '
+                   'developers, analysts), else "general"',
     )
     draft = llm.structured("lead", prompt, PlanDraft)
+    if depth:
+        draft = draft.model_copy(update={"depth": depth})
     return DeckPlan(
         **draft.model_dump(),
         topic=topic,

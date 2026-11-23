@@ -54,7 +54,7 @@ import zipfile
 
 from pptx import Presentation
 
-from pptagent.builder import build_deck, split_into_pages
+from pptagent.builder import build_deck, design_for, reference_layout
 from pptagent.theme import NEUTRAL
 
 
@@ -106,9 +106,8 @@ def test_source_lines_and_notes_use_the_same_numbers(tmp_path):
 def test_references_slide_lists_cited_sources_with_italics(tmp_path):
     _, pptx = build(tmp_path, "APA")
     references = pptx.slides[-1]
-    reference_box = [s for s in references.shapes
-                     if s.has_text_frame and s.text_frame.text and s != references.shapes.title][0]
-    paragraphs = reference_box.text_frame.paragraphs
+    boxes = [s for s in references.shapes if s.has_text_frame and s.text_frame.text and s != references.shapes.title]
+    paragraphs = [p for box in boxes for p in box.text_frame.paragraphs]      # two columns, read left then right
     assert [p.text[:10] for p in paragraphs] == ["Adams, B.,", "Young, A. "]   # APA: alphabetical
     assert any(run.font.italic and run.text == "BMJ" for run in paragraphs[0].runs)
 
@@ -120,9 +119,27 @@ def test_no_author_name_is_written(tmp_path):
         assert b"python-pptx" not in archive.read("docProps/core.xml")
 
 
-def test_long_reference_lists_are_split_over_slides():
-    assert len(split_into_pages(["x" * 200] * 30, NEUTRAL)) >= 3
-    assert split_into_pages(["one very long entry " * 50], NEUTRAL) == [["one very long entry " * 50]]
+def test_references_fit_on_one_slide_unless_the_list_is_very_long():
+    size, pages = reference_layout(["x" * 200] * 8, NEUTRAL)
+    assert len(pages) == 1 and size == NEUTRAL.reference_size          # 8 long entries: one slide, full size
+    size, pages = reference_layout(["x" * 200] * 16, NEUTRAL)
+    assert len(pages) == 1 and size < NEUTRAL.reference_size           # 16: still one slide, smaller type
+    size, pages = reference_layout(["x" * 200] * 60, NEUTRAL)
+    assert len(pages) >= 2 and size == 9 and sum(map(len, pages)) == 60   # very long: more slides, in order
+
+
+def test_points_slides_take_turns_with_designs():
+    from pptagent.slides import Slide
+    four = Slide(kind="bullets", title="T", bullets=[{"text": f"p{i}", "fact_ids": ["F1"]} for i in range(4)])
+    two = Slide(kind="bullets", title="T", bullets=[{"text": f"p{i}", "fact_ids": ["F1"]} for i in range(2)])
+    designs, previous = [], ""
+    for _ in range(5):
+        previous = design_for(four, previous)
+        designs.append(previous)
+    assert designs == ["list", "cards", "numbered", "highlight", "list"]
+    assert design_for(two, "numbered") == "list"                       # a key message needs 3+ points
+    agenda = Slide(kind="agenda", title="Agenda", bullets=[{"text": "a", "fact_ids": []}] * 2)
+    assert design_for(agenda, "list") == "numbered"
 
 
 def test_notes_master_is_listed_so_keynote_can_open_the_file(tmp_path):
@@ -160,18 +177,19 @@ def test_visual_slides_and_image_credits(tmp_path):
     path = build_deck(deck, FACTS, SOURCES, tmp_path / "deck.pptx")
     slides = Presentation(path).slides
     assert [s.shapes.title.text for s in slides] == ["T", "Weight loss by drug", "How trials ran",
-                                                     "Where the work happens", "References", "Image credits"]
+                                                     "Where the work happens", "References"]   # no credits slide
     assert any(shape.has_chart for shape in slides[1].shapes)
     alt_texts = [shape._element.xpath("./*[1]/p:cNvPr")[0].get("descr") for shape in slides[2].shapes
                  if shape.shape_type == 13]
     assert alt_texts == ["Steps diagram: Recruit; Cut hours; Measure"]
     assert "Photo: \u201cOffice\u201d by A. Photographer, CC BY 4.0, via Wikimedia Commons" in texts(slides[3])
-    assert any("Slide 4: \u201cOffice\u201d by A. Photographer" in t for t in texts(slides[5]))
+    notes = slides[3].notes_slide.notes_text_frame.text                 # the credit and link are in the notes
+    assert "Photo: \u201cOffice\u201d by A. Photographer, CC BY 4.0" in notes and "commons.wikimedia.org/x" in notes
     assert (tmp_path / "visuals" / "slide03-diagram.png").exists()
 
 
 
-def test_ai_illustrations_are_labelled_on_the_slide_and_in_the_credits(tmp_path):
+def test_ai_illustrations_are_labelled_on_the_slide(tmp_path):
     (tmp_path / "images").mkdir()
     PILImage.new("RGB", (1344, 768), "white").save(tmp_path / "images" / "slide02.png")
     picture = {"file": "slide02.png", "title": "office worker at a desk", "creator": "",
@@ -185,4 +203,4 @@ def test_ai_illustrations_are_labelled_on_the_slide_and_in_the_credits(tmp_path)
     assert any(t.startswith("Illustration: AI-generated illustration") for t in texts(slides[1]))
     alt = [s._element.xpath("./*[1]/p:cNvPr")[0].get("descr") for s in slides[1].shapes if s.shape_type == 13]
     assert alt == ["AI-generated illustration: Trials reorganised the week"]
-    assert any("Slide 2: AI-generated illustration" in t for t in texts(slides[-1]))
+    assert [s.shapes.title.text for s in slides] == ["T", "A new working week"]   # nothing cited: no references

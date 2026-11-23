@@ -10,7 +10,7 @@ details is stopped and the caller is told what was found.
 Only this Mac can reach the service (Docker's host.docker.internal also arrives as this Mac),
 and every request must carry the secret key from serve.key (created on first start).
 
-    POST /decks              {"topic": "...", "audience": "...", "slides": 12, "style": "APA"}
+    POST /decks              {"topic": "...", "audience": "...", "slides": 12, "style": "APA", "depth": "technical"}
                              -> {"id": "..."}
     GET  /decks/<id>         -> {"status": "queued|running|done|failed", "log": [...], ...}
     GET  /decks/<id>/file    -> the .pptx
@@ -33,6 +33,7 @@ PROJECT = Path(__file__).resolve().parents[2]
 KEY_FILE = PROJECT / "serve.key"
 LOG_LINES_SHOWN = 40
 STYLES = ("IEEE", "APA", "Harvard")
+REPEAT_MINUTES = 10   # the same request again within this time gets the same deck
 
 
 @dataclass
@@ -42,6 +43,7 @@ class Job:
     audience: str
     slides: int
     style: str
+    depth: str = ""         # "technical", "general", or "" to let the planner choose
     status: str = "queued"
     log: list[str] = field(default_factory=list)
     deck: str = ""          # path of the finished .pptx
@@ -70,8 +72,16 @@ class DeckService:
         self.waiting: queue.Queue[Job] = queue.Queue()
         threading.Thread(target=self.work, daemon=True).start()
 
-    def add(self, topic: str, audience: str = "", slides: int = 0, style: str = "") -> Job:
-        job = Job(uuid.uuid4().hex[:12], topic, audience, slides, style)
+    def add(self, topic: str, audience: str = "", slides: int = 0, style: str = "", depth: str = "") -> Job:
+        """A new job, or the same request's job if it is waiting, running or finished in the last
+        REPEAT_MINUTES (a chat model that calls the tool again and again must not start many decks)."""
+        for job in self.jobs.values():
+            same = (job.topic, job.audience, job.slides, job.style, job.depth) == (topic, audience, slides, style, depth)
+            recent = job.status in ("queued", "running") or (
+                job.status == "done" and time.time() - job.finished < REPEAT_MINUTES * 60)
+            if same and recent:
+                return job
+        job = Job(uuid.uuid4().hex[:12], topic, audience, slides, style, depth)
         self.jobs[job.id] = job
         self.waiting.put(job)
         return job
@@ -91,6 +101,8 @@ class DeckService:
             command += ["--slides", str(job.slides)]
         if job.style in STYLES:
             command += ["--style", job.style]
+        if job.depth in ("general", "technical"):
+            command += ["--depth", job.depth]
         process = subprocess.Popen(command, cwd=PROJECT, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                    stderr=subprocess.STDOUT, text=True, bufsize=1)
         for line in process.stdout:
@@ -138,7 +150,7 @@ def make_handler(service: DeckService, key: str):
                 return self.send_json(400, {"error": "the topic is empty"})
             slides = int(body.get("slides") or 0)
             job = service.add(topic, str(body.get("audience") or ""), slides if 5 <= slides <= 30 else 0,
-                              str(body.get("style") or ""))
+                              str(body.get("style") or ""), str(body.get("depth") or "").lower())
             self.send_json(202, {"id": job.id})
 
         def do_GET(self):

@@ -27,6 +27,7 @@ class Theme:
     muted: str = "5B6370"       # grey for subtitles, labels and citation lines
     accent: str = "1F5FAD"      # one blue for emphasis: big numbers, section slides, the title rule
     rule: str = "D0D4DA"        # light grey for thin lines and dividers
+    tint: str = "EAF1FB"        # very light blue behind cards, columns and number tiles
 
     # text sizes in points
     title_size: int = 32        # slide titles
@@ -36,7 +37,7 @@ class Theme:
     number_size: int = 54       # big numbers on key_numbers slides
     label_size: int = 16        # labels under big numbers, column headings
     source_size: int = 10       # the citation line at the bottom of a slide
-    reference_size: int = 12    # the reference list
+    reference_size: int = 12    # the reference list (made smaller, down to 9, to fit on one slide)
 
 
 NEUTRAL = Theme()

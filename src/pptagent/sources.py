@@ -91,6 +91,7 @@ class Source(BaseModel):
     tier: int = 4
     found_by: str = ""       # the query that found it
     accessed: str = Field(default_factory=lambda: date.today().isoformat())
+    full_text_url: str = ""  # a free full-text copy of a paper (PDF or page), if OpenAlex knows one
     text: str = Field(default="", exclude=True)  # the readable text; kept out of sources.json
 
     @property
@@ -124,8 +125,20 @@ def from_openalex(work: dict, query: str) -> Source | None:
         kind="preprint" if is_preprint else "article",
         tier=2 if is_preprint else 1,
         found_by=query,
+        full_text_url=free_full_text(work),
         text=abstract,
     )
+
+
+def free_full_text(work: dict) -> str:
+    """A link to a free full-text copy of a paper (open access), preferring a PDF; "" if none.
+    arXiv landing pages (/abs/) are turned into their PDF (/pdf/)."""
+    best = work.get("best_oa_location") or {}
+    url = best.get("pdf_url") or (work.get("open_access") or {}).get("oa_url") or ""
+    if "arxiv.org/abs/" in url:
+        url = url.replace("/abs/", "/pdf/")
+    url = url.replace("http://", "https://", 1)
+    return url if url.startswith("https://") else ""
 
 
 def rebuild_abstract(inverted: dict | None) -> str:

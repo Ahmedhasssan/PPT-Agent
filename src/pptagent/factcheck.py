@@ -143,26 +143,29 @@ def evidence_for(claims: list[Claim], facts: dict[str, Fact]) -> dict[str, str]:
 # ---------------------------------------------------------------- the whole deck
 
 
-def fact_check(llm, deck: Deck, facts: dict[str, Fact], log=print) -> FactCheck:
-    """Check every content slide; remove what is unsupported; rewrite unsupported titles."""
+def fact_check(llm, deck: Deck, facts: dict[str, Fact], log=print, rewrite=None) -> FactCheck:
+    """Check every content slide; remove what is unsupported; rewrite unsupported titles.
+
+    rewrite(slide, reasons) -> Slide | None, if given, writes a slide with unsupported claims
+    again from the checker's reasons; the new slide is checked too, and kept if it has fewer
+    unsupported claims (so a slide is fixed rather than emptied where possible)."""
     result = FactCheck(deck)
     slides = []
     for number, slide in enumerate(deck.slides, start=1):
         if slide.kind not in CHECKED_KINDS:
             slides.append(slide)
             continue
-        claims = claims_on(slide)
-        evidence = evidence_for(claims, facts)
-        if slide.kind == "takeaways" and not evidence:   # uncited takeaways: check them against the slides
-            evidence = {"SLIDES": outline_text(deck)}
-        verdicts = {v.claim: v for v in check_claims(llm, claims, evidence)}
-        result.claims += sum(1 for position in range(1, len(claims) + 1) if position in verdicts)
-        findings = []
-        for position, claim in enumerate(claims, start=1):
-            verdict = verdicts.get(position)
-            if verdict and verdict.verdict != "supported":
-                findings.append(Finding(number, claim, verdict.verdict, verdict.reason, verdict.correction.strip()))
-        if not verdicts:
+        checked, findings = judge(llm, deck, slide, number, facts)
+        if rewrite and slide.kind != "takeaways" and unsupported(findings):
+            better = rewrite(slide, [f"{f.claim.text}: {f.reason}" for f in findings if f.verdict != "supported"])
+            if better is not None:
+                checked_again, findings_again = judge(llm, deck, better, number, facts)
+                if checked_again and unsupported(findings_again) < unsupported(findings):
+                    log(f"    slide {number}: written again after the fact-check "
+                        f"({unsupported(findings)} -> {unsupported(findings_again)} unsupported claims)")
+                    slide, checked, findings = better, checked_again, findings_again
+        result.claims += checked
+        if not checked:
             log(f"    slide {number}: the checker gave no usable answer; left as written")
         fixed = apply_fixes(llm, slide, findings, facts, log)
         result.findings += findings
@@ -172,6 +175,25 @@ def fact_check(llm, deck: Deck, facts: dict[str, Fact], log=print) -> FactCheck:
             log(f"    slide {number} ({slide.title!r}) removed: too little left after the fact-check")
     result.deck = deck.model_copy(update={"slides": slides})
     return result
+
+
+def judge(llm, deck: Deck, slide: Slide, number: int, facts: dict[str, Fact]) -> tuple[int, list[Finding]]:
+    """(how many of the slide's claims got a verdict, the claims that are not fully supported)."""
+    claims = claims_on(slide)
+    evidence = evidence_for(claims, facts)
+    if slide.kind == "takeaways" and not evidence:   # uncited takeaways: check them against the slides
+        evidence = {"SLIDES": outline_text(deck)}
+    verdicts = {v.claim: v for v in check_claims(llm, claims, evidence)}
+    findings = []
+    for position, claim in enumerate(claims, start=1):
+        verdict = verdicts.get(position)
+        if verdict and verdict.verdict != "supported":
+            findings.append(Finding(number, claim, verdict.verdict, verdict.reason, verdict.correction.strip()))
+    return sum(1 for position in range(1, len(claims) + 1) if position in verdicts), findings
+
+
+def unsupported(findings: list[Finding]) -> int:
+    return sum(1 for f in findings if f.verdict == "unsupported")
 
 
 def outline_text(deck: Deck) -> str:

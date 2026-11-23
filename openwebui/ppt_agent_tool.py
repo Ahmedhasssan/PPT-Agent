@@ -1,7 +1,7 @@
 """
 title: PPT-Agent
 description: Make a researched, cited PowerPoint deck with the local PPT-Agent and attach the .pptx to the chat.
-version: 0.1.0
+version: 0.3.0
 requirements:
 """
 # Paste this whole file into Open WebUI: Workspace -> Tools -> + (new tool).
@@ -20,6 +20,14 @@ GIVE_UP_MINUTES = 60
 # the deck's log line that starts each stage -> what the chat shows
 STAGES = [("Writing slides", "Writing the slides"), ("Finding photos", "Finding pictures"),
           ("Fact-checking", "Fact-checking every claim"), ("Reviewing the slides", "Checking the layout")]
+
+
+def whole_number(value) -> int:
+    """12, "12", "12.0" or " 12 slides" -> 12; anything else -> 0 (the agent decides)."""
+    try:
+        return int(float(str(value).split()[0]))
+    except (ValueError, IndexError):
+        return 0
 
 
 def progress(log: list) -> str:
@@ -43,8 +51,9 @@ class Tools:
         self,
         topic: str,
         audience: str = "",
-        slides: int = 0,
+        slides: str = "",
         citation_style: str = "",
+        depth: str = "",
         __user__: dict = None,
         __request__=None,
         __event_emitter__=None,
@@ -54,13 +63,15 @@ class Tools:
         Takes several minutes. Use it when the user asks for slides, a deck or a presentation.
         :param topic: what the presentation is about, in the user's words
         :param audience: who it is for, e.g. "first-year medical students" (optional)
-        :param slides: how many slides, 5 to 30 (optional, 0 lets the agent decide)
+        :param slides: how many slides, a whole number from 5 to 30 (optional; leave empty to let the agent decide)
         :param citation_style: "IEEE", "APA" or "Harvard" (optional, chosen from the field if empty)
+        :param depth: "technical" for specialists who want architectures, methods and detailed results, or "general" (optional, chosen from the audience if empty)
         """
         async def status(text: str, done: bool = False):
             if __event_emitter__:
                 await __event_emitter__({"type": "status", "data": {"description": text, "done": done}})
 
+        slide_count = whole_number(slides)   # models send 12, "12" or "12.0"; Open WebUI cannot turn "12.0" into an int
         if not self.valves.key:
             return "The PPT-Agent tool has no key yet: paste the key from PPT-Agent/serve.key into the tool's settings."
         headers = {"Authorization": f"Bearer {self.valves.key}"}
@@ -71,7 +82,8 @@ class Tools:
             # 1. ask for the deck
             try:
                 async with session.post(f"{base}/decks", json={"topic": topic, "audience": audience,
-                                                              "slides": slides, "style": citation_style}) as r:
+                                                              "slides": slide_count, "style": citation_style,
+                                                              "depth": depth}) as r:
                     answer = await r.json()
                     if r.status != 202:
                         return f"The deck service refused the request: {answer.get('error')}"

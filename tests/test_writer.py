@@ -5,7 +5,7 @@ import pytest
 from pptagent.facts import Fact, is_a_finding
 from pptagent.plan import DeckPlan
 from pptagent.sources import Source
-from pptagent.writer import SectionDraft, section_facts, write_section
+from pptagent.writer import section_facts, write_section
 
 # ---------------------------------------------------------------- M2 fix: non-facts
 
@@ -43,19 +43,38 @@ PLAN = DeckPlan(title="T", audience="A", domain="health_social", slide_count=8, 
                 sections=[{"title": "Effect", "purpose": "p", "question_ids": ["Q1"]},
                           {"title": "Other", "purpose": "p", "question_ids": ["Q2"]}],
                 questions=[{"id": f"Q{i}", "question": "?"} for i in range(1, 5)])
+NOTES = " ".join(["This sentence explains the slide in plain words for the audience."] * 6)
 
 
-def numbers_slide(value):
-    return {"slides": [{"kind": "key_numbers", "title": "Effect size", "numbers": [
+def outline(*planned):
+    """A section plan answer: outline(("key_numbers", ["F2", "F1"]), ("bullets", ["F1"]))"""
+    return {"slides": [{"kind": kind, "idea": "an idea", "fact_ids": ids} for kind, ids in planned]}
+
+
+def numbers(value, title="Effect size"):
+    return {"kind": "key_numbers", "title": title, "notes": NOTES, "numbers": [
         {"value": value, "label": "weight loss", "fact_id": "F2"},
-        {"value": "5%", "label": "older estimate", "fact_id": "F1"}]}]}
+        {"value": "5%", "label": "older estimate", "fact_id": "F1"}]}
+
+
+def points(title, fact_id="F1", count=4, notes=NOTES):
+    return {"kind": "bullets", "title": title, "notes": notes,
+            "bullets": [{"text": f"point {i}", "fact_ids": [fact_id]} for i in range(count)]}
+
+
+@pytest.fixture
+def no_visuals(monkeypatch):
+    """Deck tests check how a deck is put together, so no visual is asked for."""
+    import pptagent.writer
+    monkeypatch.setattr(pptagent.writer, "suggest_visual", lambda *args, **kwargs: "")
 
 
 class FakeLLM:
-    """Gives prepared answers in order, to structured() (closing) and chat() (sections)."""
+    """Gives prepared answers in order, to structured() (closing) and chat() (plans and slides).
+    An answer that is a str is sent as it is (to test answers that are not JSON)."""
 
     def __init__(self, *answers):
-        self.answers, self.prompts = list(answers), []
+        self.answers, self.prompts, self.options = list(answers), [], []
 
     def structured(self, role, prompt, cls, **kw):
         self.prompts.append(prompt)
@@ -64,7 +83,14 @@ class FakeLLM:
     def chat(self, role, messages, **kw):
         from types import SimpleNamespace
         self.prompts.append(messages[-1]["content"])
-        return SimpleNamespace(text=json.dumps(self.answers.pop(0)))
+        self.options.append(kw)
+        answer = self.answers.pop(0) if self.answers else "out of answers"
+        return SimpleNamespace(text=answer if isinstance(answer, str) else json.dumps(answer))
+
+
+def write(llm, high=2, visual="", messages=None):
+    log = messages.append if messages is not None else (lambda m: None)
+    return write_section(llm, PLAN, PLAN.sections[0], FACTS, SOURCES, 1, high, log=log, visual=visual)
 
 
 def test_section_facts_are_this_sections_best_first():
@@ -72,24 +98,36 @@ def test_section_facts_are_this_sections_best_first():
     assert [f.id for f in shown] == ["F2", "F1"]   # tier 1 and 2026 before tier 4 and 2019; F3 is Q2
 
 
-def test_good_answer_is_kept_as_is():
-    llm = FakeLLM(numbers_slide("17.8%"))
-    slides = write_section(llm, PLAN, PLAN.sections[0], FACTS, SOURCES, 1, 2, log=lambda m: None)
-    assert [s.title for s in slides] == ["Effect size"] and len(llm.prompts) == 1
-    assert "F2 | 2026 | tier 1 | new" in llm.prompts[0] and "F3" not in llm.prompts[0]
+def test_a_section_is_planned_then_written_slide_by_slide():
+    llm = FakeLLM(outline(("key_numbers", ["F2"]), ("bullets", ["F1"])), numbers("17.8%"), points("More"))
+    slides = write(llm)
+    assert [s.title for s in slides] == ["Effect size", "More"] and len(llm.prompts) == 3
+    assert "Plan exactly 2 slides" in llm.prompts[0] and "F2 | 2026 | tier 1 | new" in llm.prompts[0]
+    assert "F3" not in llm.prompts[0]                                   # another section's fact
+    assert "A key_numbers slide" in llm.prompts[1] and "A bullets slide" in llm.prompts[2]
+    assert "Effect size" in llm.prompts[2]                              # the second slide knows the first
 
 
 def test_a_wrong_number_is_sent_back_with_the_quote():
-    llm = FakeLLM(numbers_slide("18%"), numbers_slide("17.8%"))
-    slides = write_section(llm, PLAN, PLAN.sections[0], FACTS, SOURCES, 1, 2, log=lambda m: None)
-    assert len(slides) == 1 and "'18%' does not appear" in llm.prompts[1] and "17.8% at 72 weeks" in llm.prompts[1]
+    llm = FakeLLM(outline(("key_numbers", ["F2", "F1"])), numbers("18%"), numbers("17.8%"))
+    assert len(write(llm, high=1)) == 1
+    assert "'18%' does not appear" in llm.prompts[2] and "17.8% at 72 weeks" in llm.prompts[2]
 
 
-def test_a_slide_still_wrong_after_the_retry_is_dropped():
+def test_a_visual_that_stays_wrong_is_tried_as_bullets():
     messages = []
-    llm = FakeLLM(numbers_slide("18%"), numbers_slide("18%"))
-    assert write_section(llm, PLAN, PLAN.sections[0], FACTS, SOURCES, 1, 2, log=messages.append) == []
-    assert any("left out" in m and "Effect size" in m for m in messages)
+    llm = FakeLLM(outline(("key_numbers", ["F2", "F1"])), numbers("18%"), numbers("18%"), numbers("18%"),
+                  points("As points"))
+    slides = write(llm, high=1, messages=messages)
+    assert [(s.kind, s.title) for s in slides] == [("bullets", "As points")]
+    assert any("trying it as a bullets slide" in m for m in messages)
+
+
+def test_a_slide_that_never_works_is_left_out():
+    messages = []
+    llm = FakeLLM(outline(("bullets", ["F1"])), "not json", "not json", "not json")
+    assert write(llm, high=1, messages=messages) == [] and len(llm.prompts) == 4   # plan + 3 tries
+    assert any("left out" in m for m in messages)
 
 
 def test_a_section_without_facts_is_left_out():
@@ -97,9 +135,70 @@ def test_a_section_without_facts_is_left_out():
     assert write_section(FakeLLM(), PLAN, empty, FACTS, SOURCES, 1, 2, log=lambda m: None) == []
 
 
-def test_sections_contain_content_slides_only():
-    with pytest.raises(ValueError):
-        SectionDraft(slides=[{"kind": "agenda", "title": "A", "bullets": [{"text": "x", "fact_ids": []}] * 2}])
+def test_thin_slides_get_one_try_to_be_fuller():
+    llm = FakeLLM(outline(("bullets", ["F1"])), points("Thin", count=2, notes="Short."), points("Fuller"))
+    assert [s.title for s in write(llm, high=1)] == ["Fuller"]
+    assert "has only 2 points" in llm.prompts[2] and "notes are too short" in llm.prompts[2]
+
+
+def test_a_slide_that_stays_thin_is_kept_after_one_try():
+    thin = points("Thin", count=2, notes="Short.")
+    llm = FakeLLM(outline(("bullets", ["F1"])), thin, thin, thin)
+    assert [s.title for s in write(llm, high=1)] == ["Thin"] and len(llm.prompts) == 3
+
+
+def test_the_plan_is_made_safe():
+    from pptagent.writer import PlannedSlide, checked_outline
+    shown = [FACTS["F2"], FACTS["F1"]]
+    plan = [PlannedSlide(kind="bullets", idea="a", fact_ids=["F1", "F99"]),      # F99 does not exist
+            PlannedSlide(kind="chart", idea="b", fact_ids=["F77"]),             # nothing real left: dropped
+            PlannedSlide(kind="diagram", idea="c", fact_ids=["F2"]),
+            PlannedSlide(kind="bullets", idea="d", fact_ids=["F2"])]
+    safe = checked_outline([p.model_copy() for p in plan], shown, 2, "diagram")
+    assert [(p.kind, p.fact_ids) for p in safe] == [("diagram", ["F2"]), ("bullets", ["F1"])]   # visual first
+    forced = checked_outline([p.model_copy() for p in plan], shown, 2, "image")
+    assert [p.kind for p in forced] == ["image", "diagram"]                  # no image planned: the first becomes one
+
+
+def test_a_fact_is_planned_for_one_slide_only():
+    from pptagent.writer import PlannedSlide, checked_outline
+    shown = [FACTS["F2"], FACTS["F1"]]
+    plan = [PlannedSlide(kind="bullets", idea="a", fact_ids=["F1", "F2", "F1"]),
+            PlannedSlide(kind="bullets", idea="b", fact_ids=["F2"])]     # only repeats: dropped
+    assert [p.fact_ids for p in checked_outline(plan, shown, 3, "")] == [["F1", "F2"]]
+
+
+def test_facts_used_in_earlier_sections_are_not_offered_again():
+    earlier = [Slide(**numbers("17.8%"))]                    # cites F2 and F1: nothing new is left for section 1
+    assert write_section(FakeLLM(), PLAN, PLAN.sections[0], FACTS, SOURCES, 1, 2,
+                         log=lambda m: None, earlier=earlier) == []
+
+
+def test_without_a_usable_plan_the_facts_are_shared_out():
+    llm = FakeLLM("not json", "not json", points("From facts"))   # the plan fails twice
+    assert [s.title for s in write(llm, high=2)] == ["From facts"]          # 2 facts: one simple slide
+
+
+def test_points_labelled_key_numbers_become_a_bullets_slide():
+    from pptagent.writer import rescue_kind
+    mislabelled = {**points("Side effects are common"), "kind": "key_numbers"}
+    llm = FakeLLM(outline(("key_numbers", ["F1"])), mislabelled)
+    assert [(s.kind, s.title) for s in write(llm, high=1)] == [("bullets", "Side effects are common")]
+    real = {"kind": "key_numbers", "title": "T", "numbers": [{"value": "1%", "label": "x", "fact_id": "F1"}]}
+    assert rescue_kind(real) is real                      # a real numbers slide is left alone
+
+
+def test_a_slide_in_a_list_is_accepted():
+    llm = FakeLLM(outline(("bullets", ["F1"])), {"slides": [points("In a list")]})
+    assert [s.title for s in write(llm, high=1)] == ["In a list"]
+
+
+def test_writing_runs_without_thinking_and_with_small_answers():
+    from pptagent.writer import OUTLINE_TOKENS, SLIDE_TOKENS
+    llm = FakeLLM(outline(("bullets", ["F1"])), points("P"))
+    write(llm, high=1)
+    assert all(options["think"] is False for options in llm.options)
+    assert [options["max_tokens"] for options in llm.options] == [OUTLINE_TOKENS, SLIDE_TOKENS]
 
 
 # ---------------------------------------------------------------- sharing out the slides
@@ -118,15 +217,15 @@ def facts_per_question(*counts):
 
 
 def test_dividers_only_when_there_is_room():
-    assert not uses_dividers(plan_with(12, 6))
-    assert uses_dividers(plan_with(20, 5))
+    assert not uses_dividers(plan_with(16, 4))     # 16 - 3 - 4 dividers = 9 content slides: too few for 4 sections
+    assert uses_dividers(plan_with(20, 4))         # 13 content slides: room for 3 per section
 
 
 def test_slides_follow_the_facts():
-    # 11 slides - 3 fixed = 8 left, less than the 9 that dividers would need: 8 content slides,
-    # shared 30 : 10 : 5 -> 5.3, 1.8, 0.9 -> rounded and capped at 4
+    # 11 slides - 3 fixed = 8 left, with no room for dividers: 8 content slides,
+    # half shared equally, half by facts (30 : 10 : 5) -> 4.0, 2.2, 1.8 -> rounded, at least 2
     budget = slide_budget(plan_with(11, 3), facts_per_question(30, 10, 5))
-    assert budget == [(3, 4), (1, 2), (1, 1)]
+    assert budget == [(3, 4), (1, 2), (1, 2)]
 
 
 def test_every_section_gets_at_least_one_slide():
@@ -168,38 +267,53 @@ def test_closing_failure_leaves_the_deck_without_takeaways():
     assert write_closing(Failing(), PLAN, WRITTEN, FACTS, log=lambda m: None) == ("", None)
 
 
-# ---------------------------------------------------------------- the whole deck
+def test_a_slide_is_rewritten_from_the_checkers_reasons():
+    from pptagent.slides import Deck
+    from pptagent.writer import rewrite_slide
+    deck = Deck(title="T", audience="A", citation_style="APA", slides=[Slide(kind="title", title="T")])
+    wrong = Slide(**points("Heat drives decay"))
+    llm = FakeLLM(points("Moisture drives decay"))
+    fixed = rewrite_slide(llm, deck, wrong, ["Heat drives decay: heat is not mentioned"], FACTS)
+    assert fixed.title == "Moisture drives decay"
+    assert "heat is not mentioned" in llm.prompts[0] and 'the source: "Weight fell by 5% in 2019."' in llm.prompts[0]
+    assert rewrite_slide(FakeLLM("not json"), deck, wrong, ["x"], FACTS) is None
 
-import json
+
+# ---------------------------------------------------------------- the whole deck
 
 from pptagent.writer import WriterError, fit_words, load_research, save_deck, write_deck
 
 
-def test_write_deck_assembles_title_agenda_sections_and_takeaways():
+def test_write_deck_assembles_title_agenda_sections_and_takeaways(no_visuals):
     two_sections = PLAN.model_copy(update={"slide_count": 6})
-    other = {"slides": [{"kind": "bullets", "title": "Other finding", "bullets": [
-        {"text": "Something else", "fact_ids": ["F3"]}, {"text": "And more", "fact_ids": ["F3"]}]}]}
-    llm = FakeLLM(numbers_slide("17.8%"), other, closing_answer("F2"))
+    llm = FakeLLM(outline(("key_numbers", ["F2", "F1"])), numbers("17.8%"),
+                  outline(("bullets", ["F3"])), points("Other finding", "F3"), closing_answer("F2"))
     deck = write_deck(llm, two_sections, FACTS, SOURCES, log=lambda m: None)
     assert [s.kind for s in deck.slides] == ["title", "agenda", "key_numbers", "bullets", "takeaways"]
     assert deck.slides[0].subtitle == "What the evidence shows" and deck.citation_style == "APA"
     assert [b.text for b in deck.slides[1].bullets] == ["Effect", "Other"]
 
 
-def test_a_skipped_section_is_left_off_the_agenda():
-    llm = FakeLLM(numbers_slide("18%"), numbers_slide("18%"),   # section 1: still wrong after the retry
-                  {"slides": [{"kind": "bullets", "title": "Other finding", "bullets": [
-                      {"text": "a", "fact_ids": ["F3"]}, {"text": "b", "fact_ids": ["F3"]}]}]},
-                  closing_answer())
+def test_a_skipped_section_is_left_off_the_agenda(no_visuals):
+    llm = FakeLLM(outline(("bullets", ["F1"])), "x", "x", "x",          # section 1: its only slide never works
+                  outline(("bullets", ["F3"])), points("Other finding", "F3"), closing_answer())
     deck = write_deck(llm, PLAN, FACTS, SOURCES, log=lambda m: None)
     assert [s.kind for s in deck.slides] == ["title", "bullets", "takeaways"]   # one section: no agenda
 
 
-def test_nothing_written_is_an_error():
+def test_nothing_written_is_an_error(no_visuals):
     empty = PLAN.model_copy(update={"sections": [PLAN.sections[0].model_copy(update={"question_ids": ["Q4"]}),
                                                  PLAN.sections[1].model_copy(update={"question_ids": ["Q4"]})]})
     with pytest.raises(WriterError):
         write_deck(FakeLLM(), empty, FACTS, SOURCES, log=lambda m: None)
+
+
+def test_later_sections_are_told_what_was_already_said(no_visuals):
+    llm = FakeLLM(outline(("key_numbers", ["F2", "F1"])), numbers("17.8%"),
+                  outline(("bullets", ["F3"])), points("Other finding", "F3"), closing_answer())
+    write_deck(llm, PLAN.model_copy(update={"slide_count": 5}), FACTS, SOURCES, log=lambda m: None)
+    assert "do not repeat" not in llm.prompts[0]                                  # first section: nothing yet
+    assert "do not repeat these findings" in llm.prompts[2] and "17.8%: weight loss [F2]" in llm.prompts[2]
 
 
 def test_fit_words():
@@ -207,101 +321,19 @@ def test_fit_words():
     assert fit_words("one two three four", 2) == "one two…"
 
 
-def test_load_research_drops_non_facts_and_save_deck_round_trips(tmp_path):
-    small = PLAN.model_copy(update={"slide_count": 5})   # 2 content slides: one per section
+def test_load_research_drops_non_facts_and_save_deck_round_trips(tmp_path, no_visuals):
+    small = PLAN.model_copy(update={"slide_count": 5})
     (tmp_path / "plan.json").write_text(small.model_dump_json())
     junk = Fact(id="F9", question_id="Q1", source_id="S2", claim="The text does not provide costs.", quote="q")
     (tmp_path / "evidence.json").write_text(json.dumps([f.model_dump() for f in [*FACTS.values(), junk]]))
     (tmp_path / "sources.json").write_text(json.dumps([s.model_dump() for s in SOURCES.values()]))
     plan, facts, sources = load_research(tmp_path)
     assert sorted(facts) == ["F1", "F2", "F3"] and sorted(sources) == ["S1", "S2"]
-    deck = write_deck(FakeLLM(numbers_slide("17.8%"), {"slides": [{"kind": "bullets", "title": "X", "bullets": [
-        {"text": "a", "fact_ids": ["F3"]}, {"text": "b", "fact_ids": ["F3"]}]}]}, closing_answer()),
-        plan, facts, sources, log=lambda m: None)
+    llm = FakeLLM(outline(("key_numbers", ["F2", "F1"])), numbers("17.8%"),
+                  outline(("bullets", ["F3"])), points("X", "F3"), closing_answer())
+    deck = write_deck(llm, plan, facts, sources, log=lambda m: None)
     from pptagent.slides import Deck
     assert Deck.model_validate_json(save_deck(deck, tmp_path).read_text()) == deck
-
-
-def test_too_few_slides_is_sent_back():
-    two_wanted = FakeLLM(numbers_slide("17.8%"), {"slides": [numbers_slide("17.8%")["slides"][0],
-                                                             {"kind": "bullets", "title": "More", "bullets": [
-                                                                 {"text": "a", "fact_ids": ["F1"]},
-                                                                 {"text": "b", "fact_ids": ["F2"]}]}]})
-    slides = write_section(two_wanted, PLAN, PLAN.sections[0], FACTS, SOURCES, 2, 3, log=lambda m: None)
-    assert len(slides) == 2 and "needs at least 2 good slides; 1 passed" in two_wanted.prompts[1]
-
-
-def good_bullets(title):
-    return {"kind": "bullets", "title": title, "bullets": [{"text": "a", "fact_ids": ["F1"]},
-                                                           {"text": "b", "fact_ids": ["F2"]}]}
-
-
-def test_one_broken_slide_does_not_sink_the_section():
-    broken = {"kind": "key_numbers", "title": "No numbers given"}
-    llm = FakeLLM({"slides": [good_bullets("Good one"), broken]}, {"slides": [good_bullets("Good one")]})
-    slides = write_section(llm, PLAN, PLAN.sections[0], FACTS, SOURCES, 1, 2, log=lambda m: None)
-    assert [s.title for s in slides] == ["Good one"]
-    assert "slide 2: Value error, a key_numbers slide needs 2 to 4 numbers, not 0" in llm.prompts[1]
-
-
-def test_a_worse_retry_does_not_replace_a_better_first_answer():
-    broken = {"kind": "key_numbers", "title": "No numbers given"}
-    first = {"slides": [good_bullets("One"), good_bullets("Two"), broken]}
-    llm = FakeLLM(first, {"slides": [broken]})
-    slides = write_section(llm, PLAN, PLAN.sections[0], FACTS, SOURCES, 1, 3, log=lambda m: None)
-    assert [s.title for s in slides] == ["One", "Two"]
-
-
-def test_at_most_two_model_calls_per_section():
-    llm = FakeLLM({"slides": []}, {"slides": []})
-    write_section(llm, PLAN, PLAN.sections[0], FACTS, SOURCES, 1, 2, log=lambda m: None)
-    assert len(llm.prompts) == 2 and llm.answers == []
-
-
-def test_points_labelled_key_numbers_become_a_bullets_slide():
-    from pptagent.writer import rescue_kind
-    mislabelled = {**good_bullets("Side effects are common"), "kind": "key_numbers"}
-    llm = FakeLLM({"slides": [mislabelled]})
-    slides = write_section(llm, PLAN, PLAN.sections[0], FACTS, SOURCES, 1, 1, log=lambda m: None)
-    assert [(s.kind, s.title) for s in slides] == [("bullets", "Side effects are common")]
-    real = {"kind": "key_numbers", "title": "T", "numbers": [{"value": "1%", "label": "x", "fact_id": "F1"}]}
-    assert rescue_kind(real) is real                      # a real numbers slide is left alone
-
-
-def test_writing_runs_without_thinking():
-    class Recorder(FakeLLM):
-        def chat(self, role, messages, **kw):
-            self.options = kw
-            return super().chat(role, messages, **kw)
-    llm = Recorder(numbers_slide("17.8%"))
-    write_section(llm, PLAN, PLAN.sections[0], FACTS, SOURCES, 1, 1, log=lambda m: None)
-    assert llm.options["think"] is False and llm.options["max_tokens"] == 4000
-
-
-def test_a_section_never_has_more_slides_than_its_limit():
-    messages = []
-    llm = FakeLLM({"slides": [good_bullets("First"), good_bullets("Second"), good_bullets("Third")]})
-    slides = write_section(llm, PLAN, PLAN.sections[0], FACTS, SOURCES, 1, 1, log=messages.append)
-    assert [s.title for s in slides] == ["First"]          # the model's own order is kept
-    assert any("over this section's limit of 1" in m and "Third" in m for m in messages)
-
-
-def test_later_sections_are_told_what_was_already_said():
-    llm = FakeLLM(numbers_slide("17.8%"), {"slides": [good_bullets("Other finding")]}, closing_answer())
-    write_deck(llm, PLAN.model_copy(update={"slide_count": 5}), FACTS, SOURCES, log=lambda m: None)
-    assert "do not repeat" not in llm.prompts[0]                                  # first section: nothing yet
-    assert "do not repeat these findings" in llm.prompts[1] and "17.8%: weight loss [F2]" in llm.prompts[1]
-
-
-
-def test_trimming_cuts_bullet_slides_first():
-    from pptagent.writer import trim
-    chart = Slide(kind="chart", title="C", chart={"type": "column", "unit": "%", "points": [
-        {"label": "a", "value": 1, "fact_id": "F1"}, {"label": "b", "value": 2, "fact_id": "F1"}]})
-    one, two = Slide(**good_bullets("B1")), Slide(**good_bullets("B2"))
-    assert [s.title for s in trim([one, chart, two], 1)] == ["C"]
-    assert [s.title for s in trim([one, chart, two], 2)] == ["B1", "C"]
-
 
 
 def test_suggested_visuals():
@@ -309,8 +341,18 @@ def test_suggested_visuals():
     process = PLAN.sections[0].model_copy(update={"title": "How trials were implemented"})
     plain = PLAN.sections[0].model_copy(update={"title": "Context", "purpose": "set the scene"})
     figures = [Fact(id=f"F{i}", question_id="Q1", source_id="S1", claim=f"Revenue rose {i}%", quote="q") for i in range(3)]
-    assert suggest_visual(process, [], []) == "diagram"
     assert suggest_visual(plain, figures, []) == "image"                   # the first section sets the scene
-    assert suggest_visual(plain, figures, ["image"]) == "chart"
-    assert suggest_visual(plain, figures, ["image", "chart"]) == "key_numbers"   # not two charts in a row
-    assert suggest_visual(plain, [], ["image"]) == ""                      # nothing to show: writer's choice
+    assert suggest_visual(process, [], ["image"]) == "diagram"             # then one diagram for how it works
+    assert suggest_visual(plain, [], ["image"], explains=True) == "diagram"
+    assert suggest_visual(process, figures, ["image", "diagram"]) == "image"     # photos every other section
+    assert suggest_visual(plain, figures, ["image", "diagram", "image"]) == "chart"
+    assert suggest_visual(plain, figures, ["image", "diagram", "image", "chart"]) == "image"
+    four = ["image", "diagram", "image", "chart", "image", "key_numbers", "image", "chart"]
+    assert suggest_visual(plain, figures, four) == "key_numbers"            # 4 photos are enough; no 2 charts in a row
+    assert suggest_visual(plain, [], four + ["key_numbers"]) == ""
+
+
+def test_a_repeated_empty_key_does_not_wipe_the_answer():
+    from pptagent.writer import read_json
+    assert read_json('{"slides": [1, 2], "slides": []}') == {"slides": [1, 2]}
+    assert read_json('{"a": "", "a": "x"}') == {"a": "x"}

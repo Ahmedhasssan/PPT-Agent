@@ -69,6 +69,19 @@ def read_web_source(egress: Egress, source: Source, cache_dir: Path) -> Source |
     })
 
 
+def read_full_text(egress: Egress, url: str, cache_dir: Path) -> str:
+    """The text of a paper's free full-text copy (PDF or web page); "" if it cannot be read."""
+    cached = _load_cache(cache_dir, url)
+    if cached is None:
+        response = egress.get(url, purpose="read full text")
+        if response.status_code != 200:
+            return ""
+        is_pdf = "pdf" in response.headers.get("content-type", "") or response.content[:5] == b"%PDF-"
+        cached = _from_pdf(response.content) if is_pdf else _from_html(response.text, url)
+        _save_cache(cache_dir, url, cached)
+    return cached["text"] if len(cached["text"]) >= MIN_TEXT else ""
+
+
 def empty_details(fmt: str) -> dict:
     return {"text": "", "title": "", "authors": [], "site": "", "date": "", "format": fmt,
             "journal": "", "doi": "", "volume": "", "issue": "", "pages": ""}

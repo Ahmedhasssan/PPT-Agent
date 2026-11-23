@@ -89,3 +89,23 @@ def test_partly_supported_points_are_replaced_by_the_correction():
     result = fact_check(Correcting(), deck(bullets_slide("A", "Productivity rose 0.7%")), FACTS, log=lambda m: None)
     assert [b.text for b in result.deck.slides[1].bullets] == ["A", "Productivity rose 0.7 points"]
     assert result.findings[0].action == "corrected: 'Productivity rose 0.7 points'"
+
+
+def test_a_slide_with_unsupported_claims_is_written_again_and_kept_if_better():
+    checker = FakeChecker({2: "unsupported"},               # the slide as written: point A is unsupported
+                          {1: "supported", 2: "supported", 3: "supported"})   # the rewritten slide: all supported
+    better = Slide(**bullets_slide("A fixed", "B"))
+    asked = []
+    rewrite = lambda slide, reasons: asked.append(reasons) or better
+    result = fact_check(checker, deck(bullets_slide("A", "B")), FACTS, log=lambda m: None, rewrite=rewrite)
+    assert asked == [["A: r"]]
+    assert [b.text for b in result.deck.slides[1].bullets] == ["A fixed", "B"] and result.findings == []
+
+
+def test_a_rewrite_that_is_no_better_is_not_used():
+    checker = FakeChecker({2: "unsupported"}, {2: "unsupported", 3: "unsupported"})
+    worse = Slide(**bullets_slide("X", "Y"))
+    result = fact_check(checker, deck(bullets_slide("A", "B")), FACTS, log=lambda m: None,
+                        rewrite=lambda slide, reasons: worse)
+    assert [s.kind for s in result.deck.slides] == ["title"]         # the original, fixed as before: too thin
+    assert result.findings[0].claim.text == "A"

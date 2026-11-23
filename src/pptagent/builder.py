@@ -3,8 +3,12 @@ Turn a Deck (the slide spec) into a .pptx file.
 
 No model is involved here: the writer has already decided what each slide says, and this
 file only decides how it looks, using the values in theme.py. Every slide gets a citation
-line at the bottom and its full references in the speaker notes; a references slide (or
-several, if the list is long) closes the deck.
+line at the bottom and its full references in the speaker notes; a references slide (two
+columns; a second slide only if the list is very long) closes the deck. Photo credits are
+printed under each photo, with the link in that slide's notes.
+
+Points slides take turns with four designs (a list, cards, numbered rows, and a key message
+in a coloured panel), and text is sized and spaced to fill its space.
 """
 from __future__ import annotations
 
@@ -48,6 +52,12 @@ AVERAGE_CHAR = 0.5       # an average Arial character is about half the font siz
 PHOTO_SHARE = 0.58       # an image slide with points: the photo takes this share of the width
 CAPTION_HEIGHT = 0.75    # inches under a photo for its caption and credit line
 WIDEST_PICTURE = 16 / 9  # a picture is never cropped wider than this; wider spaces centre it instead
+CARD_GAP = 0.3           # inches between cards
+CARD_PADDING = 0.3       # inches between a card's edge and its text
+HIGHLIGHT_SHARE = 0.38   # the key-message panel's share of the width
+SMALLEST_REFERENCE = 9   # points: the reference list may shrink to this to fit on one slide
+SPARE_TO_CENTRE = 0.8    # inches: a list leaving more than this empty is centred top-to-bottom
+DESIGNS = ("list", "cards", "numbered", "highlight")   # the designs points slides take turns with
 
 
 class Citations:
@@ -154,9 +164,10 @@ def add_title(slide, text: str, theme: Theme) -> None:
     add_rule(slide, theme, top=RULE_TOP)
 
 
-def add_rule(slide, theme: Theme, top: float, width: float = 1.2) -> None:
-    """A short, thin bar in the accent colour: the deck's one decorative element."""
-    bar = slide.shapes.add_shape(MSO_SHAPE.RECTANGLE, Inches(theme.margin), Inches(top), Inches(width), Inches(0.05))
+def add_rule(slide, theme: Theme, top: float, width: float = 1.2, left: float | None = None) -> None:
+    """A short, thin bar in the accent colour (under titles, on top of cards)."""
+    left = theme.margin if left is None else left
+    bar = slide.shapes.add_shape(MSO_SHAPE.RECTANGLE, Inches(left), Inches(top), Inches(width), Inches(0.05))
     bar.fill.solid()
     bar.fill.fore_color.rgb = RGBColor.from_string(theme.accent)
     bar.line.fill.background()   # no outline
@@ -210,11 +221,18 @@ def section_slide(slide, spec: Slide, theme: Theme) -> None:
               color=theme.background, anchor="middle")
 
 
-def bullets_slide(slide, spec: Slide, theme: Theme, citations: Citations) -> None:
-    """Title, a list of points, and the citation line (agenda and takeaways slides look the same)."""
+def bullets_slide(slide, spec: Slide, theme: Theme, citations: Citations, design: str = "list") -> None:
+    """Title, the points in one of the DESIGNS, and the citation line."""
     add_title(slide, spec.title, theme)
-    add_bullets(slide, spec.bullets, theme, left=theme.margin, top=BODY_TOP,
-                width=theme.width - 2 * theme.margin, height=body_height(theme))
+    left, width, height = theme.margin, theme.width - 2 * theme.margin, body_height(theme)
+    if design == "cards":
+        add_cards(slide, spec.bullets, theme, left=left, top=BODY_TOP, width=width, height=height)
+    elif design == "numbered":
+        add_numbered_rows(slide, spec.bullets, theme, left=left, top=BODY_TOP, width=width, height=height)
+    elif design == "highlight":
+        add_highlight(slide, spec.bullets, theme, left=left, top=BODY_TOP, width=width, height=height)
+    else:
+        add_bullets(slide, spec.bullets, theme, left=left, top=BODY_TOP, width=width, height=height)
     add_source_line(slide, citations.in_text(fact_ids_on(spec)), theme)
 
 
@@ -223,18 +241,167 @@ def body_height(theme: Theme) -> float:
     return theme.height - BODY_TOP - theme.margin - 0.4
 
 
+# ---------------------------------------------------------------- fitting text to its space
+
+
+def lines_needed(text: str, size: float, width: float) -> int:
+    """About how many lines `text` takes at `size` points in a box `width` inches wide."""
+    per_line = max(1, int(width * 72 / (size * AVERAGE_CHAR)))
+    return max(1, ceil(len(text) / per_line))
+
+
+def fitting_text_size(texts: list[str], width: float, height: float, largest: int, smallest: int = 14,
+                      gap_share: float = 0.6) -> int:
+    """The largest size (points) at which all `texts`, one paragraph each with a gap of
+    `gap_share` of a line between them, fit in a box of `width` x `height` inches."""
+    for size in range(largest, smallest - 1, -1):
+        lines = sum(lines_needed(text, size, width) for text in texts)
+        needed = (lines + gap_share * (len(texts) - 1)) * size * LINE_SPACING / 72
+        if needed <= height:
+            return size
+    return smallest
+
+
+def spread_gap(texts: list[str], size: int, width: float, height: float) -> float:
+    """The space (points) after each paragraph that spreads the paragraphs over the box's height,
+    so a short list does not sit at the top with the bottom half empty (at most 1.4 lines)."""
+    used = sum(lines_needed(text, size, width) for text in texts) * size * LINE_SPACING / 72
+    if len(texts) < 2:
+        return 0
+    spare = max(0.0, height - used) * 72 / (len(texts) - 1)
+    return min(spare * 0.85, size * 1.4)
+
+
 def add_bullets(slide, bullets: list[Bullet], theme: Theme, *, left: float, top: float, width: float,
-                height: float) -> None:
-    """One text box holding all the points, each a real bullet paragraph."""
-    frame = add_text(slide, bullets[0].text, theme, left=left, top=top, width=width, height=height,
-                     size=theme.body_size, color=theme.text)
-    for bullet in bullets[1:]:
+                height: float, largest: int = 28, centre: bool = True) -> None:
+    """One text box holding all the points, each a real bullet paragraph, sized and spaced to fill the box.
+    If a short list still leaves much of the box empty, it sits in the middle (if `centre`)."""
+    texts = [bullet.text for bullet in bullets]
+    text_width = width - BULLET_INDENT
+    size = fitting_text_size(texts, text_width, height, largest)
+    gap = spread_gap(texts, size, text_width, height)
+    used = (sum(lines_needed(text, size, text_width) for text in texts) * size * LINE_SPACING
+            + gap * (len(texts) - 1)) / 72
+    anchor = "middle" if centre and height - used > SPARE_TO_CENTRE else "top"
+    frame = add_text(slide, texts[0], theme, left=left, top=top, width=width, height=height,
+                     size=size, color=theme.text, anchor=anchor)
+    for text in texts[1:]:
         run = frame.add_paragraph().add_run()
-        run.text = bullet.text
-        style_run(run, theme, theme.body_size, theme.text)
+        run.text = text
+        style_run(run, theme, size, theme.text)
     for paragraph in frame.paragraphs:
-        paragraph.space_after = Pt(theme.body_size * 0.6)   # breathing room between points
+        paragraph.space_after = Pt(gap)
         make_bullet(paragraph, theme)
+
+
+def add_box(slide, theme: Theme, *, left: float, top: float, width: float, height: float, fill: str):
+    """A softly rounded box with no outline: the background of a card, column or tile."""
+    box = slide.shapes.add_shape(MSO_SHAPE.ROUNDED_RECTANGLE, Inches(left), Inches(top), Inches(width), Inches(height))
+    box.adjustments[0] = 0.06                    # only slightly rounded corners
+    box.fill.solid()
+    box.fill.fore_color.rgb = RGBColor.from_string(fill)
+    box.line.fill.background()
+    box.shadow.inherit = False                   # no drop shadow
+    return box
+
+
+# ---------------------------------------------------------------- designs for a list of points
+
+
+def card_grid(count: int) -> tuple[int, int]:
+    """(columns, rows) for this many cards: 2 or 4 in a 2-wide grid, 3, 5 or 6 in a 3-wide grid."""
+    columns = 2 if count in (1, 2, 4) else 3
+    return columns, ceil(count / columns)
+
+
+def add_cards(slide, bullets: list[Bullet], theme: Theme, *, left: float, top: float, width: float,
+              height: float) -> None:
+    """Each point on its own tinted card, in a grid that fills the space; a short accent bar tops each card."""
+    columns, rows = card_grid(len(bullets))
+    card_width = (width - CARD_GAP * (columns - 1)) / columns
+    card_height = (height - CARD_GAP * (rows - 1)) / rows
+    inner_width, inner_height = card_width - 2 * CARD_PADDING, card_height - 2 * CARD_PADDING - 0.15
+    size = min(fitting_text_size([b.text], inner_width, inner_height, 24) for b in bullets)
+    for position, bullet in enumerate(bullets):
+        row, column = divmod(position, columns)
+        x = left + column * (card_width + CARD_GAP)
+        y = top + row * (card_height + CARD_GAP)
+        add_box(slide, theme, left=x, top=y, width=card_width, height=card_height, fill=theme.tint)
+        add_rule(slide, theme, top=y + CARD_PADDING, width=0.6, left=x + CARD_PADDING)
+        add_text(slide, bullet.text, theme, left=x + CARD_PADDING, top=y + CARD_PADDING + 0.15,
+                 width=inner_width, height=inner_height, size=size, color=theme.text, anchor="middle")
+
+
+def add_numbered_rows(slide, bullets: list[Bullet], theme: Theme, *, left: float, top: float, width: float,
+                      height: float) -> None:
+    """Each point on its own row: a numbered accent circle, then the text (and its detail line, if any),
+    with the rows spread evenly over the space and thin lines between them."""
+    row_height = height / len(bullets)
+    circle = min(0.6, row_height * 0.7)
+    text_left = left + circle + 0.35
+    text_width = width - circle - 0.35
+    texts = [bullet.text for bullet in bullets]
+    size = min(fitting_text_size([text], text_width, row_height * (0.6 if bullets[0].detail else 0.9), 26)
+               for text in texts)
+    for position, bullet in enumerate(bullets):
+        y = top + position * row_height
+        dot = slide.shapes.add_shape(MSO_SHAPE.OVAL, Inches(left), Inches(y + (row_height - circle) / 2),
+                                     Inches(circle), Inches(circle))
+        dot.fill.solid()
+        dot.fill.fore_color.rgb = RGBColor.from_string(theme.accent)
+        dot.line.fill.background()
+        dot.shadow.inherit = False
+        number = dot.text_frame
+        number.margin_left = number.margin_right = number.margin_top = number.margin_bottom = 0
+        number.vertical_anchor = MSO_ANCHOR.MIDDLE
+        number.paragraphs[0].alignment = PP_ALIGN.CENTER
+        run = number.paragraphs[0].add_run()
+        run.text = str(position + 1)
+        style_run(run, theme, max(12, int(circle * 72 * 0.45)), theme.background, bold=True)
+        frame = add_text(slide, bullet.text, theme, left=text_left, top=y, width=text_width, height=row_height,
+                         size=size, color=theme.text, bold=bool(bullet.detail), anchor="middle")
+        if bullet.detail:
+            run = frame.add_paragraph().add_run()
+            run.text = bullet.detail
+            style_run(run, theme, max(12, size - 6), theme.muted)
+        if position < len(bullets) - 1:
+            line = slide.shapes.add_shape(MSO_SHAPE.RECTANGLE, Inches(text_left), Inches(y + row_height - 0.01),
+                                          Inches(text_width), Inches(0.01))
+            line.fill.solid()
+            line.fill.fore_color.rgb = RGBColor.from_string(theme.rule)
+            line.line.fill.background()
+
+
+def add_highlight(slide, bullets: list[Bullet], theme: Theme, *, left: float, top: float, width: float,
+                  height: float) -> None:
+    """The first point as the key message in a coloured panel on the left; the other points beside it."""
+    panel_width = width * HIGHLIGHT_SHARE
+    add_box(slide, theme, left=left, top=top, width=panel_width, height=height, fill=theme.accent)
+    inner = panel_width - 2 * CARD_PADDING
+    size = fitting_text_size([bullets[0].text], inner, height - 2 * CARD_PADDING, 30, smallest=18)
+    add_text(slide, bullets[0].text, theme, left=left + CARD_PADDING, top=top + CARD_PADDING, width=inner,
+             height=height - 2 * CARD_PADDING, size=size, color=theme.background, bold=True, anchor="middle")
+    rest_left = left + panel_width + 0.5
+    add_bullets(slide, bullets[1:], theme, left=rest_left, top=top, width=left + width - rest_left, height=height,
+                largest=24)
+
+
+def design_for(spec: Slide, previous: str) -> str:
+    """Which design a points slide gets: they take turns (list, cards, numbered, highlight), so no
+    two points slides in a row look the same, skipping designs that do not suit the slide."""
+    count = len(spec.bullets)
+    if spec.kind == "agenda" or spec.kind == "takeaways":
+        return "numbered"
+    suitable = [design for design in DESIGNS
+                if not (design == "cards" and count > 6)
+                and not (design == "highlight" and count < 3)]
+    following = DESIGNS[(DESIGNS.index(previous) + 1) % len(DESIGNS)] if previous in DESIGNS else DESIGNS[0]
+    while following not in suitable:
+        following = DESIGNS[(DESIGNS.index(following) + 1) % len(DESIGNS)]
+    return following
+
+
+# ---------------------------------------------------------------- other content slides
 
 
 def make_bullet(paragraph, theme: Theme) -> None:
@@ -252,18 +419,23 @@ def make_bullet(paragraph, theme: Theme) -> None:
 
 
 def key_numbers_slide(slide, spec: Slide, theme: Theme, citations: Citations) -> None:
-    """Title, then 2-4 big numbers side by side, each with its label underneath."""
+    """Title, then 2-4 tinted tiles side by side, each with a big number and its label, filling the slide."""
     add_title(slide, spec.title, theme)
     count = len(spec.numbers)
     tile = (theme.width - 2 * theme.margin - TILE_GAP * (count - 1)) / count
+    tile_top, tile_height = BODY_TOP + 0.2, body_height(theme) - 0.2
     longest = max(len(key.value) for key in spec.numbers)
-    size = min(theme.number_size, fitting_size(longest, tile))   # one size for all tiles on the slide
+    size = min(theme.number_size + 6, fitting_size(longest, tile - 2 * CARD_PADDING))   # one size for all tiles
+    label_size = min(fitting_text_size([key.label], tile - 2 * CARD_PADDING, tile_height * 0.4, 22)
+                     for key in spec.numbers)
     for position, key in enumerate(spec.numbers):
         left = theme.margin + position * (tile + TILE_GAP)
-        add_text(slide, key.value, theme, left=left, top=BODY_TOP + 0.8, width=tile, height=1.2,
-                 size=size, color=theme.accent, bold=True, anchor="bottom")
-        add_text(slide, key.label, theme, left=left, top=BODY_TOP + 2.15, width=tile, height=1.3,
-                 size=theme.label_size, color=theme.text)
+        add_box(slide, theme, left=left, top=tile_top, width=tile, height=tile_height, fill=theme.tint)
+        add_text(slide, key.value, theme, left=left + CARD_PADDING, top=tile_top + 0.3, width=tile - 2 * CARD_PADDING,
+                 height=tile_height * 0.45, size=size, color=theme.accent, bold=True, align="center", anchor="bottom")
+        add_text(slide, key.label, theme, left=left + CARD_PADDING, top=tile_top + 0.3 + tile_height * 0.5,
+                 width=tile - 2 * CARD_PADDING, height=tile_height * 0.45 - 0.3, size=label_size, color=theme.text,
+                 align="center")
     add_source_line(slide, citations.in_text(fact_ids_on(spec)), theme)
 
 
@@ -273,15 +445,21 @@ def fitting_size(characters: int, width: float) -> int:
 
 
 def comparison_slide(slide, spec: Slide, theme: Theme, citations: Citations) -> None:
-    """Title, then two columns side by side, each with a heading and its points."""
+    """Title, then two tinted columns side by side, each with a heading band and its points."""
     add_title(slide, spec.title, theme)
     width = (theme.width - 2 * theme.margin - COLUMN_GAP) / 2
+    height = body_height(theme)
+    band = 0.65
     for position, column in enumerate(spec.columns):
         left = theme.margin + position * (width + COLUMN_GAP)
-        add_text(slide, column.heading, theme, left=left, top=BODY_TOP, width=width, height=0.5,
-                 size=theme.body_size, color=theme.accent, bold=True)
-        add_bullets(slide, column.bullets, theme, left=left, top=BODY_TOP + 0.65, width=width,
-                    height=body_height(theme) - 0.65)
+        add_box(slide, theme, left=left, top=BODY_TOP, width=width, height=height, fill=theme.tint)
+        add_box(slide, theme, left=left, top=BODY_TOP, width=width, height=band,
+                fill=theme.accent if position == 0 else theme.text)
+        add_text(slide, column.heading, theme, left=left + CARD_PADDING, top=BODY_TOP, width=width - 2 * CARD_PADDING,
+                 height=band, size=theme.body_size + 2, color=theme.background, bold=True, anchor="middle")
+        add_bullets(slide, column.bullets, theme, left=left + CARD_PADDING, top=BODY_TOP + band + CARD_PADDING,
+                    width=width - 2 * CARD_PADDING, height=height - band - 2 * CARD_PADDING, largest=24,
+                    centre=False)   # two columns read best when both start at the top
     add_source_line(slide, citations.in_text(fact_ids_on(spec)), theme)
 
 
@@ -289,18 +467,74 @@ def comparison_slide(slide, spec: Slide, theme: Theme, citations: Citations) -> 
 
 
 def references_slides(presentation, citations: Citations, theme: Theme) -> None:
-    """The reference list on as many slides as it needs, each titled "References (1 of 2)" etc."""
-    list_slides(presentation, "References", citations.reference_list(), theme)
+    """The reference list in two columns on one slide, in smaller type if needed; a second
+    slide only when even the smallest type does not fit."""
+    entries = citations.reference_list()
+    if not entries:
+        return
+    size, pages = reference_layout(entries, theme)
+    for number, page in enumerate(pages, start=1):
+        slide = presentation.slides.add_slide(title_only_layout(presentation))
+        add_title(slide, "References" if len(pages) == 1 else f"References ({number} of {len(pages)})", theme)
+        columns = split_columns(page, size, theme)
+        column_width = (theme.width - 2 * theme.margin - COLUMN_GAP) / 2
+        for position, column in enumerate(columns):
+            if not column:
+                continue
+            frame = add_text(slide, "", theme, left=theme.margin + position * (column_width + COLUMN_GAP),
+                             top=BODY_TOP, width=column_width, height=reference_height(theme),
+                             size=size, color=theme.text)
+            for index, entry in enumerate(column):
+                paragraph = frame.paragraphs[0] if index == 0 else frame.add_paragraph()
+                add_reference(paragraph, entry, theme, size)
 
 
-def image_credits_slides(presentation, deck: Deck, theme: Theme) -> None:
-    """Who made each photo, its licence and where it came from: required by CC BY and CC BY-SA."""
-    entries = []
-    for number, slide in enumerate(deck.slides, start=1):
-        if slide.picture:
-            source = f" {slide.picture.page_url}" if slide.picture.page_url else ""
-            entries.append(f"Slide {number}: {credit(slide.picture)}.{source}")
-    list_slides(presentation, "Image credits", entries, theme)
+def reference_height(theme: Theme) -> float:
+    """References have no source line under them, so they may use the space down to the margin."""
+    return theme.height - BODY_TOP - theme.margin
+
+
+def entry_lines(entry: str, size: int, theme: Theme) -> float:
+    """Lines one reference takes in a column at `size`, plus its space after."""
+    column_width = (theme.width - 2 * theme.margin - COLUMN_GAP) / 2 - REFERENCE_INDENT
+    return lines_needed(plain(entry), size, column_width) + 0.5
+
+
+def column_lines(size: int, theme: Theme) -> float:
+    return reference_height(theme) * 72 / (size * LINE_SPACING)
+
+
+def reference_layout(entries: list[str], theme: Theme) -> tuple[int, list[list[str]]]:
+    """(text size, the entries on each slide): one slide at the largest size from the theme's
+    reference size down to SMALLEST_REFERENCE; otherwise as few slides as fit at that smallest size."""
+    for size in range(theme.reference_size, SMALLEST_REFERENCE - 1, -1):
+        if sum(entry_lines(entry, size, theme) for entry in entries) <= 2 * column_lines(size, theme) * 0.95:
+            return size, [entries]
+    size = SMALLEST_REFERENCE
+    per_slide = 2 * column_lines(size, theme) * 0.95
+    pages, page, used = [], [], 0.0
+    for entry in entries:
+        lines = entry_lines(entry, size, theme)
+        if page and used + lines > per_slide:
+            pages.append(page)
+            page, used = [], 0.0
+        page.append(entry)
+        used += lines
+    if page:
+        pages.append(page)
+    return size, pages
+
+
+def split_columns(entries: list[str], size: int, theme: Theme) -> tuple[list[str], list[str]]:
+    """Fill the left column first, then the right one, keeping each entry whole and in order."""
+    half = sum(entry_lines(entry, size, theme) for entry in entries) / 2
+    left, used = [], 0.0
+    for entry in entries:
+        if used >= half and left:
+            break
+        left.append(entry)
+        used += entry_lines(entry, size, theme)
+    return left, entries[len(left):]
 
 
 def credit(picture: Picture) -> str:
@@ -311,48 +545,15 @@ def credit(picture: Picture) -> str:
     return f"\u201c{picture.title}\u201d by {author}, {picture.licence}, via {picture.library}"
 
 
-def list_slides(presentation, heading: str, entries: list[str], theme: Theme) -> None:
-    """A list (references, image credits) on as many slides as it needs: "References (1 of 2)" etc."""
-    if not entries:
-        return
-    pages = split_into_pages(entries, theme)
-    for number, page in enumerate(pages, start=1):
-        slide = presentation.slides.add_slide(title_only_layout(presentation))
-        title = heading if len(pages) == 1 else f"{heading} ({number} of {len(pages)})"
-        add_title(slide, title, theme)
-        frame = add_text(slide, "", theme, left=theme.margin, top=BODY_TOP, width=theme.width - 2 * theme.margin,
-                         height=body_height(theme), size=theme.reference_size, color=theme.text)
-        for position, entry in enumerate(page):
-            paragraph = frame.paragraphs[0] if position == 0 else frame.add_paragraph()
-            add_reference(paragraph, entry, theme)
-
-
-def split_into_pages(entries: list[str], theme: Theme) -> list[list[str]]:
-    """Group references into slides, estimating each entry's lines from its length."""
-    lines_per_slide = body_height(theme) * 72 / (theme.reference_size * LINE_SPACING)
-    usable_width = theme.width - 2 * theme.margin - REFERENCE_INDENT
-    characters_per_line = usable_width * 72 / (theme.reference_size * AVERAGE_CHAR)
-    pages, page, used = [], [], 0.0
-    for entry in entries:
-        lines = ceil(len(plain(entry)) / characters_per_line) + 0.5   # + the space after each entry
-        if page and used + lines > lines_per_slide:
-            pages.append(page)
-            page, used = [], 0.0
-        page.append(entry)
-        used += lines
-    if page:
-        pages.append(page)
-    return pages
-
-
-def add_reference(paragraph, entry: str, theme: Theme) -> None:
+def add_reference(paragraph, entry: str, theme: Theme, size: int | None = None) -> None:
     """One reference, with the parts between *...* in italics (journal and book titles)."""
+    size = size or theme.reference_size
     for position, part in enumerate(entry.split("*")):
         if part:
             run = paragraph.add_run()
             run.text = part
-            style_run(run, theme, theme.reference_size, theme.text, italic=(position % 2 == 1))
-    paragraph.space_after = Pt(theme.reference_size * 0.5)
+            style_run(run, theme, size, theme.text, italic=(position % 2 == 1))
+    paragraph.space_after = Pt(size * 0.5)
     hanging_indent(paragraph, REFERENCE_INDENT)
 
 
@@ -374,12 +575,16 @@ def build_deck(deck: Deck, facts: dict[str, Fact], sources: dict[str, Source], p
     presentation.slide_width = Inches(theme.width)
     presentation.slide_height = Inches(theme.height)
     folder = path.parent   # the run folder: photos are in images/, drawn charts and diagrams go to visuals/
+    design, pictures = "", 0
     for number, spec in enumerate(deck.slides, start=1):
         slide = presentation.slides.add_slide(title_only_layout(presentation))
-        make_slide(slide, spec, theme, citations, folder, number)
-        add_notes(slide, spec.notes, citations.entries_for(fact_ids_on(spec)))
+        if spec.kind in ("bullets", "agenda", "takeaways"):
+            design = design_for(spec, design)
+        if spec.kind == "image" and spec.picture:
+            pictures += 1
+        make_slide(slide, spec, theme, citations, folder, number, design, photo_right=pictures % 2 == 0)
+        add_notes(slide, spec.notes + photo_note(spec), citations.entries_for(fact_ids_on(spec)))
     references_slides(presentation, citations, theme)
-    image_credits_slides(presentation, deck, theme)
     list_notes_master(presentation)
     set_properties(presentation, deck)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -387,14 +592,26 @@ def build_deck(deck: Deck, facts: dict[str, Fact], sources: dict[str, Source], p
     return path
 
 
-def make_slide(slide, spec: Slide, theme: Theme, citations: Citations, folder: Path, number: int) -> None:
-    """Draw one slide according to its kind."""
+def photo_note(spec: Slide) -> str:
+    """For the speaker notes of a photo slide: the full credit and where the photo can be found
+    (the licence asks for a link; the slide itself shows the credit under the photo)."""
+    if not spec.picture or spec.picture.ai_generated:
+        return ""
+    link = f" {spec.picture.page_url}" if spec.picture.page_url else ""
+    licence = f" (licence: {spec.picture.licence_url})" if spec.picture.licence_url else ""
+    return f"\n\nPhoto: {credit(spec.picture)}.{link}{licence}"
+
+
+def make_slide(slide, spec: Slide, theme: Theme, citations: Citations, folder: Path, number: int,
+               design: str = "list", photo_right: bool = False) -> None:
+    """Draw one slide according to its kind (points slides in the given design)."""
     if spec.kind == "chart":
         chart_slide(slide, spec, theme, citations, folder / "visuals" / f"slide{number:02d}-chart.png")
     elif spec.kind == "diagram":
         diagram_slide(slide, spec, theme, citations, folder / "visuals" / f"slide{number:02d}-diagram.png")
     elif spec.kind == "image":
-        image_slide(slide, spec, theme, citations, folder / "images", folder / "visuals" / f"slide{number:02d}-photo")
+        image_slide(slide, spec, theme, citations, folder / "images", folder / "visuals" / f"slide{number:02d}-photo",
+                    photo_right)
     elif spec.kind == "title":
         title_slide(slide, spec, theme)
     elif spec.kind == "section":
@@ -403,8 +620,8 @@ def make_slide(slide, spec: Slide, theme: Theme, citations: Citations, folder: P
         key_numbers_slide(slide, spec, theme, citations)
     elif spec.kind == "comparison":
         comparison_slide(slide, spec, theme, citations)
-    else:  # agenda, bullets and takeaways share one layout
-        bullets_slide(slide, spec, theme, citations)
+    else:  # agenda, bullets and takeaways
+        bullets_slide(slide, spec, theme, citations, design)
 
 
 def title_only_layout(presentation):
@@ -464,8 +681,10 @@ def diagram_slide(slide, spec: Slide, theme: Theme, citations: Citations, image_
     add_source_line(slide, citations.in_text(fact_ids_on(spec)), theme)
 
 
-def image_slide(slide, spec: Slide, theme: Theme, citations: Citations, images: Path, edited: Path) -> None:
-    """Title, the photo with its caption and credit, and the slide's points beside it (if any)."""
+def image_slide(slide, spec: Slide, theme: Theme, citations: Citations, images: Path, edited: Path,
+                photo_right: bool = False) -> None:
+    """Title, the photo with its caption and credit, and the slide's points beside it (if any).
+    Photo slides take turns putting the photo on the left and on the right."""
     if spec.picture is None:            # no photo was found or looked for: show the points on their own
         if len(spec.bullets) >= 2:
             bullets_slide(slide, spec, theme, citations)
@@ -480,8 +699,11 @@ def image_slide(slide, spec: Slide, theme: Theme, citations: Citations, images: 
     source = images / spec.picture.file
     filled = crop_to_fill(source, photo_width / photo_height, edited.with_suffix(source.suffix))
     space = full_width * PHOTO_SHARE if spec.bullets else full_width
-    picture = add_picture_fit(slide, filled, left=theme.margin, top=BODY_TOP,
-                              width=space, height=photo_height, centre=not spec.bullets)
+    gap = 0.5
+    on_right = photo_right and bool(spec.bullets)
+    photo_left = theme.margin + full_width - photo_width if on_right else theme.margin
+    picture = add_picture_fit(slide, filled, left=photo_left if on_right else theme.margin, top=BODY_TOP,
+                              width=photo_width if on_right else space, height=photo_height, centre=not spec.bullets)
     set_alt_text(picture, ("AI-generated illustration: " if spec.picture.ai_generated else "") + spec.image.caption)
     caption_top = BODY_TOP + picture.height / 914400 + 0.1
     caption_left = picture.left / 914400
@@ -492,9 +714,9 @@ def image_slide(slide, spec: Slide, theme: Theme, citations: Citations, images: 
     add_text(slide, label + credit(spec.picture), theme, left=caption_left, top=caption_top + 0.32,
              width=caption_width, height=0.3, size=theme.source_size, color=theme.muted)
     if spec.bullets:
-        gap = 0.5
-        add_bullets(slide, spec.bullets, theme, left=theme.margin + photo_width + gap, top=BODY_TOP,
-                    width=full_width - photo_width - gap, height=body_height(theme))
+        points_left = theme.margin if on_right else theme.margin + photo_width + gap
+        add_bullets(slide, spec.bullets, theme, left=points_left, top=BODY_TOP,
+                    width=full_width - photo_width - gap, height=body_height(theme), largest=24)
     add_source_line(slide, citations.in_text(fact_ids_on(spec)), theme)
 
 
