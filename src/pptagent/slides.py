@@ -35,7 +35,8 @@ FACT_ID_IN_TEXT = re.compile(r"\bF\d+\b(?! score)|\bfact ids?\b", re.I)
 TRAILING_FACT_IDS = re.compile(r"[\s.;,]*[(\[]?\s*(fact ids?:?\s*)?(F\d+(\s*,\s*F\d+)*)\s*[)\]]?\s*\.?\s*$", re.I)
 
 SlideKind = Literal["title", "agenda", "section", "bullets", "key_numbers", "comparison", "chart", "diagram", "image",
-                    "takeaways"]
+                    "table", "takeaways"]
+MAX_CELL_WORDS = 8       # a table cell is a value or a short phrase, not a sentence
 
 
 class Bullet(BaseModel):
@@ -140,6 +141,8 @@ class DiagramNode(BaseModel):
     label: str = Field(description=f"box text, at most {MAX_NODE_WORDS} words")
     detail: str = Field(default="", description=f"optional line under the label, at most {MAX_DETAIL_WORDS} words")
     fact_ids: list[str] = Field(default=[], description="ids of the facts behind this box, if it states a fact")
+    feeds: list[str] = Field(default=[], description='architecture diagrams only: the labels of the boxes this box '
+                                                     'sends its output to')
 
     @field_validator("label", "detail")
     @classmethod
@@ -152,9 +155,38 @@ class DiagramNode(BaseModel):
 
 
 class Diagram(BaseModel):
-    type: Literal["steps", "timeline", "cycle"] = Field(
-        description="steps: a process in order; timeline: dated events; cycle: steps that repeat")
+    type: Literal["steps", "timeline", "cycle", "architecture"] = Field(
+        description="steps: a process in order; timeline: dated events; cycle: steps that repeat; "
+                    "architecture: a system's parts, each box listing the boxes it feeds")
     nodes: list[DiagramNode] = Field(min_length=3, max_length=7)
+
+
+class TableRow(BaseModel):
+    label: str = Field(description="what this row is about, e.g. a named model or method (at most 6 words)")
+    cells: list[str] = Field(description="one short value per column after the first, in column order")
+    fact_ids: list[str] = Field(min_length=1, description="ids of the facts this row's values come from")
+
+    @field_validator("cells")
+    @classmethod
+    def cells_short(cls, cells: list[str]) -> list[str]:
+        for cell in cells:
+            if len(cell.split()) > MAX_CELL_WORDS:
+                raise ValueError(f"table cell {cell!r} is too long; at most {MAX_CELL_WORDS} words")
+        return [without_fact_ids(cell.strip()) for cell in cells]
+
+
+class Table(BaseModel):
+    columns: list[str] = Field(min_length=3, max_length=5,
+                               description='the headings, the first for the row labels, e.g. ["Model", "Parameters", "Score"]')
+    rows: list[TableRow] = Field(min_length=2, max_length=6)
+
+    @model_validator(mode="after")
+    def every_row_fills_every_column(self) -> "Table":
+        for row in self.rows:
+            if len(row.cells) != len(self.columns) - 1:
+                raise ValueError(f"table row {row.label!r} has {len(row.cells)} values; it needs "
+                                 f"{len(self.columns) - 1} (one per column after the first)")
+        return self
 
 
 class ImageRequest(BaseModel):
@@ -197,6 +229,7 @@ class Slide(BaseModel):
     chart: Chart | None = Field(default=None, description="chart slides only")
     diagram: Diagram | None = Field(default=None, description="diagram slides only")
     image: ImageRequest | None = Field(default=None, description="image slides only")
+    table: Table | None = Field(default=None, description="table slides only")
     picture: SkipJsonSchema[Picture | None] = None   # the photo found for `image`; hidden from the writer model
     notes: str = Field(default="", description="speaker notes: what to say, 4 to 6 sentences")
 
@@ -220,6 +253,8 @@ class Slide(BaseModel):
             raise ValueError(f"chart slide {self.title!r} needs a chart")
         if kind == "diagram" and self.diagram is None:
             raise ValueError(f"diagram slide {self.title!r} needs a diagram")
+        if kind == "table" and self.table is None:
+            raise ValueError(f"table slide {self.title!r} needs a table")
         if kind == "image":
             if self.image is None:
                 raise ValueError(f"image slide {self.title!r} needs an image (a search query and a caption)")
@@ -274,6 +309,9 @@ def fact_ids_on(slide: Slide) -> list[str]:
     if slide.diagram:
         for node in slide.diagram.nodes:
             ids += node.fact_ids
+    if slide.table:
+        for row in slide.table.rows:
+            ids += row.fact_ids
     return without_repeats(ids)
 
 
@@ -324,6 +362,13 @@ def slide_problems(position: int, slide: Slide, facts: dict[str, Fact]) -> list[
                 if fact and number is not None and not numbers_match(number_text(number), fact.quote):
                     problems.append(f"slide {position} ({slide.title!r}): chart value {number_text(number)} for "
                                     f"{point.label!r} does not appear in the quote of {point.fact_id}: \"{fact.quote}\"")
+    if slide.table:
+        for row in slide.table.rows:
+            quotes = " ".join(facts[fact_id].quote for fact_id in row.fact_ids if fact_id in facts)
+            for cell in row.cells:
+                if any(c.isdigit() for c in cell) and not numbers_match(cell, quotes):
+                    problems.append(f"slide {position} ({slide.title!r}): table value {cell!r} for {row.label!r} "
+                                    f"does not appear in the quotes of {', '.join(row.fact_ids)}: \"{quotes}\"")
     return problems
 
 

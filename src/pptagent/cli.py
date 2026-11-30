@@ -32,7 +32,7 @@ from .llm import LLM, LLMError
 from .plan import STYLES, make_plan
 from .privacy import PrivacyGuard
 from .report import save_run
-from .research import coverage_summary, run_research
+from .research import SearchUnavailable, coverage_summary, run_research
 from .builder import build_deck
 from .slides import check_citations
 from .factcheck import fact_check
@@ -207,8 +207,14 @@ def research_topic(cfg, llm, args) -> Path | None:
         print(f"  {q.id}: {q.question}")
 
     egress = Egress(cfg)
-    library = run_research(llm, egress, plan, cfg.paths.cache)
-    egress.close()
+    try:
+        library = run_research(llm, egress, plan, cfg.paths.cache)
+    except SearchUnavailable as e:
+        print(f"\nStopped: the search services are refusing requests right now. {e}")
+        print("Search limit reached: please try again later.")
+        return None
+    finally:
+        egress.close()
 
     folder = cfg.paths.output / f"{slug(plan.title)}-{time.strftime('%Y%m%d-%H%M')}"
     save_run(folder, plan, library)

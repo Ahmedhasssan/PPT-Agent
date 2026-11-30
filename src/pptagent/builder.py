@@ -463,6 +463,39 @@ def comparison_slide(slide, spec: Slide, theme: Theme, citations: Citations) -> 
     add_source_line(slide, citations.in_text(fact_ids_on(spec)), theme)
 
 
+def table_slide(slide, spec: Slide, theme: Theme, citations: Citations) -> None:
+    """Title, then a real (editable) PowerPoint table: an accent header row, tinted every other row,
+    the first column in bold. Text is sized to fit the rows into the space."""
+    add_title(slide, spec.title, theme)
+    table = spec.table
+    rows, columns = len(table.rows) + 1, len(table.columns)
+    width, height = theme.width - 2 * theme.margin, body_height(theme)
+    longest = max([len(" ".join(row.cells + [row.label])) for row in table.rows] + [1])
+    size = 20 if rows <= 4 and longest < 60 else 18 if rows <= 5 else 16
+    shape = slide.shapes.add_table(rows, columns, Inches(theme.margin), Inches(BODY_TOP), Inches(width),
+                                   Inches(min(height, rows * (size / 72) * 3)))
+    grid = shape.table
+    first_width = width * 0.3 if columns > 2 else width / 2
+    grid.columns[0].width = Inches(first_width)
+    for number in range(1, columns):
+        grid.columns[number].width = Inches((width - first_width) / (columns - 1))
+    values = [table.columns] + [[row.label] + row.cells for row in table.rows]
+    for r, line in enumerate(values):
+        for c, value in enumerate(line):
+            cell = grid.cell(r, c)
+            cell.fill.solid()
+            cell.fill.fore_color.rgb = RGBColor.from_string(
+                theme.accent if r == 0 else theme.tint if r % 2 == 0 else theme.background)
+            cell.vertical_anchor = MSO_ANCHOR.MIDDLE
+            frame = cell.text_frame
+            frame.word_wrap = True
+            frame.paragraphs[0].text = ""
+            run = frame.paragraphs[0].add_run()
+            run.text = value
+            style_run(run, theme, size, theme.background if r == 0 else theme.text, bold=(r == 0 or c == 0))
+    add_source_line(slide, citations.in_text(fact_ids_on(spec)), theme)
+
+
 # ---------------------------------------------------------------- references
 
 
@@ -618,6 +651,8 @@ def make_slide(slide, spec: Slide, theme: Theme, citations: Citations, folder: P
         section_slide(slide, spec, theme)
     elif spec.kind == "key_numbers":
         key_numbers_slide(slide, spec, theme, citations)
+    elif spec.kind == "table":
+        table_slide(slide, spec, theme, citations)
     elif spec.kind == "comparison":
         comparison_slide(slide, spec, theme, citations)
     else:  # agenda, bullets and takeaways

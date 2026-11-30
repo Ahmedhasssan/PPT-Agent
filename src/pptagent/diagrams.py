@@ -53,11 +53,29 @@ def d2_source(diagram: Diagram, theme: Theme) -> str:
         if node.detail:
             text += "\\n\\n" + wrap(node.detail)   # a blank line keeps the detail apart from the label
         lines.append(f'n{number}: "{text}"')
-    for number in range(len(diagram.nodes) - 1):
-        lines.append(f"n{number} -> n{number + 1}")
-    if diagram.type == "cycle":
-        lines.append(f"n{len(diagram.nodes) - 1} -> n0")   # back to the start
+    for start, end in arrows(diagram):
+        lines.append(f"n{start} -> n{end}")
     return "\n".join(lines) + "\n"
+
+
+def arrows(diagram: Diagram) -> list[tuple[int, int]]:
+    """Which box points to which, as (from, to) box numbers. Steps, timelines and cycles go in
+    order (a cycle back to the start); an architecture follows each box's "feeds" list, matched by
+    label, and falls back to plain order if no box names a box that exists."""
+    count = len(diagram.nodes)
+    in_order = [(number, number + 1) for number in range(count - 1)]
+    if diagram.type == "cycle":
+        return in_order + [(count - 1, 0)]
+    if diagram.type != "architecture":
+        return in_order
+    number_of = {node.label.strip().lower(): number for number, node in enumerate(diagram.nodes)}
+    links = []
+    for number, node in enumerate(diagram.nodes):
+        for target in node.feeds:
+            other = number_of.get(target.strip().lower())
+            if other is not None and other != number and (number, other) not in links:
+                links.append((number, other))
+    return links or in_order
 
 
 def wrap(text: str) -> str:

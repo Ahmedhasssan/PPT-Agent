@@ -265,3 +265,27 @@ def test_sources_that_never_mention_the_key_terms_are_off_topic():
     assert not is_on_topic(weather, ["world model"])
     assert is_on_topic(dreamer, ["world models"])          # plural, hyphen and case do not matter
     assert is_on_topic(weather, [])                         # older plans have no key terms: keep everything
+
+
+def test_landmark_papers_are_the_most_cited_with_the_term_in_their_title():
+    from types import SimpleNamespace
+    from pptagent.research import find_landmarks
+
+    class FakeOpenAlex:
+        def __init__(self):
+            self.asked = []
+
+        def get(self, url, *, params, **kw):
+            self.asked.append(params["filter"])
+            works = {'title.search:"world model",has_abstract:true': [("Dream to Control", 2774)],
+                     'title.search:"world models",has_abstract:true': [("World Models", 2559), ("Dream to Control", 2774)]}
+            results = [{"id": t, "title": t, "cited_by_count": n, "abstract_inverted_index": {"word": list(range(300))}}
+                       for t, n in works[params["filter"]]]
+            return SimpleNamespace(json=lambda: {"results": results}, raise_for_status=lambda: None)
+
+        def register(self, urls):
+            list(urls)
+    openalex = FakeOpenAlex()
+    papers = find_landmarks(openalex, ["world models"], how_many=4)
+    assert [p.title for p in papers] == ["Dream to Control", "World Models"]      # most cited first, no twins
+    assert openalex.asked == ['title.search:"world model",has_abstract:true', 'title.search:"world models",has_abstract:true']

@@ -30,8 +30,8 @@ from .writer import load_deck, load_research
 
 PROJECT = Path(__file__).resolve().parents[2]
 TOPICS = PROJECT / "eval" / "topics.toml"
-CONTENT_KINDS = ("bullets", "key_numbers", "comparison", "chart", "diagram", "image")
-VISUAL_KINDS = ("key_numbers", "comparison", "chart", "diagram", "image")
+CONTENT_KINDS = ("bullets", "key_numbers", "comparison", "chart", "diagram", "image", "table")
+VISUAL_KINDS = ("key_numbers", "comparison", "chart", "diagram", "image", "table")
 
 
 def load_topics(path: Path = TOPICS) -> list[dict]:

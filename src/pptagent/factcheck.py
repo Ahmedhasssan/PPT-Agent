@@ -25,10 +25,11 @@ from pydantic import BaseModel, Field, ValidationError
 
 from .facts import Fact
 from .llm import LLMError
+from .diagrams import arrows
 from .slides import MAX_TITLE_WORDS, Deck, Slide, fact_ids_on, number_text
 
 CHECK_TOKENS = 3000
-CHECKED_KINDS = ("bullets", "key_numbers", "comparison", "chart", "diagram", "image", "takeaways")
+CHECKED_KINDS = ("bullets", "key_numbers", "comparison", "chart", "diagram", "image", "table", "takeaways")
 
 
 @dataclass
@@ -36,7 +37,7 @@ class Claim:
     """One thing a slide says, and where it lives on the slide (so a fix can find it)."""
     text: str
     fact_ids: list[str]
-    part: str            # "title", "bullet", "number", "column", "point", "node", "order"
+    part: str            # "title", "bullet", "number", "column", "point", "node", "order", "row"
     index: int = 0       # which bullet, number, ... on the slide
     column: int = 0      # for comparison points: which column
 
@@ -83,6 +84,14 @@ def claims_on(slide: Slide) -> list[Claim]:
         if slide.diagram.type in ("steps", "timeline", "cycle"):
             order = " -> ".join(node.label for node in slide.diagram.nodes)
             claims.append(Claim(f"These happen in this order: {order}", on_slide, "order"))
+        if slide.diagram.type == "architecture":
+            nodes = slide.diagram.nodes
+            links = "; ".join(f"{nodes[a].label} feeds {nodes[b].label}" for a, b in arrows(slide.diagram))
+            claims.append(Claim(f"The parts connect like this: {links}", on_slide, "order"))
+    if slide.table:
+        for number, row in enumerate(slide.table.rows):
+            values = "; ".join(f"{heading} = {cell}" for heading, cell in zip(slide.table.columns[1:], row.cells))
+            claims.append(Claim(f"{row.label}: {values}", row.fact_ids, "row", number))
     return claims
 
 
@@ -211,7 +220,7 @@ def outline_text(deck: Deck) -> str:
 def apply_fixes(llm, slide: Slide, findings: list[Finding], facts: dict[str, Fact], log=print) -> Slide | None:
     """The slide with unsupported parts removed and a weak title rewritten; None if too little is left."""
     data = slide.model_dump()
-    removed = {"bullet": set(), "number": set(), "point": set(), "node": set()}
+    removed = {"bullet": set(), "number": set(), "point": set(), "node": set(), "row": set()}
     removed_columns: dict[int, set[int]] = {}
     corrections: dict[tuple[str, int, int], str] = {}   # (part, column, index) -> corrected text
     for finding in findings:
@@ -245,6 +254,8 @@ def apply_fixes(llm, slide: Slide, findings: list[Finding], facts: dict[str, Fac
         data["chart"]["points"] = [p for i, p in enumerate(data["chart"]["points"]) if i not in removed["point"]]
     if data["diagram"]:
         data["diagram"]["nodes"] = [n for i, n in enumerate(data["diagram"]["nodes"]) if i not in removed["node"]]
+    if data["table"]:
+        data["table"]["rows"] = [r for i, r in enumerate(data["table"]["rows"]) if i not in removed["row"]]
 
     try:
         fixed = Slide.model_validate(data)

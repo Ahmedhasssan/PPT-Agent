@@ -29,7 +29,7 @@ SAME_FINDING = 0.5       # share of meaningful words two claims must share to co
 COMMON_WORDS = {"that", "this", "with", "from", "have", "were", "which", "their", "they", "than", "these",
                 "those", "into", "such", "also", "more", "most", "when", "while", "where", "being", "been",
                 "about", "over", "under", "between", "after", "before", "other", "some", "each", "both"}
-SECTION_KINDS = ("bullets", "key_numbers", "comparison", "chart", "diagram", "image")
+SECTION_KINDS = ("bullets", "key_numbers", "comparison", "chart", "diagram", "image", "table")
 FIXED_SLIDES = 3         # title, agenda and takeaways (the builder adds references after these)
 MAX_PER_SECTION = 5      # the most content slides one section may have
 MIN_PER_SECTION = 2      # and the fewest asked for
@@ -62,7 +62,7 @@ class WriterError(Exception):
 
 
 class PlannedSlide(BaseModel):
-    kind: Literal["bullets", "key_numbers", "comparison", "chart", "diagram", "image"]
+    kind: Literal["bullets", "key_numbers", "comparison", "chart", "diagram", "image", "table"]
     idea: str = Field(description="what this slide shows, in one sentence")
     fact_ids: list[str] = Field(description="ids of the facts this slide uses")
 
@@ -87,8 +87,11 @@ Plan exactly {count} slides for this section.{first} For each slide give its kin
 - key_numbers: 2-4 striking numbers, each stated exactly in a fact;
 - comparison: two sides or two options, side by side;
 - chart: 3-8 comparable values in ONE unit, each from a fact;
-- diagram: how something works, a process, a timeline or a cycle (3-7 boxes);
-- image: a photo of the thing being discussed, with 2-4 points beside it.
+- diagram: how something works, a process, a timeline or a cycle (3-7 boxes); or a system's
+  architecture: its parts and which part feeds which;
+- table: 2-6 named systems, methods or options compared on the same 2-4 properties
+  (e.g. model, parameters, training data, benchmark score), every value from a fact;
+- image: a photo of the thing being discussed, with 3-4 points beside it.
 Teach first, then prove: start with what {audience} must understand, then the evidence.
 Make at least half of the slides visual (not bullets). Use each fact on one slide only. Skip
 facts that only give an example about one company, product or person. Prefer recent facts
@@ -114,10 +117,19 @@ for values with a 95% CI (give low and high too).
 Example: {"kind": "chart", "title": "...", "chart": {"type": "column", "unit": "% weight loss",
 "points": [{"label": "Semaglutide", "value": 14.9, "fact_id": "F12"}, ...]}, "notes": "..."}""",
     "diagram": """A diagram slide: 3-7 short boxes (labels of at most 6 words, an optional detail of at most
-12 words) for how something works or a process ("steps"), dated events ("timeline") or a loop
-("cycle"). Boxes that state facts list their fact_ids.
+12 words) for how something works or a process ("steps"), dated events ("timeline"), a loop
+("cycle"), or a system's parts ("architecture": each box lists in "feeds" the labels of the boxes
+it sends its output to, e.g. {"label": "Vision encoder", "feeds": ["Language model"]}).
+Boxes that state facts list their fact_ids.
 Example: {"kind": "diagram", "title": "...", "diagram": {"type": "steps", "nodes": [{"label":
 "Sunlight excites electrons", "detail": "...", "fact_ids": ["F2"]}, ...]}, "notes": "..."}""",
+    "table": """A table slide: 2-6 rows, each a named system, method or option, compared on the same
+2-4 properties. "columns" are the headings (the first one names the rows); each row has a label,
+one short value per remaining column (at most 8 words, numbers copied exactly from the facts, "-"
+if the facts do not give it), and the ids of the facts its values come from.
+Example: {"kind": "table", "title": "...", "table": {"columns": ["Model", "Parameters", "Action output",
+"LIBERO success"], "rows": [{"label": "OpenVLA", "cells": ["7B", "discrete action tokens", "76.5%"],
+"fact_ids": ["F3", "F9"]}, ...]}, "notes": "..."}""",
     "image": """An image slide: a photo of the thing being discussed. Give a search query of 2-4 plain
 words naming what a camera would see ("solar panel on roof", "insulin pen"), not an idea
 ("planning session", "productivity"); a caption of at most 15 words; and 3-4 cited points beside it.
@@ -163,7 +175,7 @@ WRITING_RULES = """Rules:
 
 
 KIND_PART = {"bullets": "points", "key_numbers": "numbers", "comparison": "two columns", "chart": "chart",
-             "diagram": "diagram", "image": "image query and caption"}
+             "diagram": "diagram", "image": "image query and caption", "table": "table"}
 
 
 REWRITE_PROMPT = """A fact-checker found claims on this slide of a research presentation ("{deck_title}",

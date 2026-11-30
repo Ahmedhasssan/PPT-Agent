@@ -4,9 +4,9 @@
 # Which local Ollama model does which job. Swap a name here to try another model.
 clerk   = "lfm3:1.7b-mxfp8"   # simple, fast jobs: privacy check, search queries, captions
 reader  = "ornith:latest"     # pulls facts out of each source
-lead    = "flint:latest"      # plans, researches, writes the slides and chart code
+lead    = "ornith-1.5:35b"    # plans, researches, writes the slides (clearer, more precise than flint)
 eyes    = "qwen3.8:latest"    # sees images: checks pictures and finished slides
-checker = "ornith-1.5:35b"    # independent fact-checker (a different model from the writer)
+checker = "flint:latest"      # independent fact-checker (a different model from the writer)
 
 # These roles stay loaded. The other roles are big models, loaded one at a time so that two
 # of them never fill the Mac's memory together (that causes the swapping seen in the benchmark).

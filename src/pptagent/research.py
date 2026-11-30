@@ -35,7 +35,14 @@ PAPERS_PER_QUESTION = 3
 PAPER_YEARS = 5           # OpenAlex: papers from the last 5 years
 MAX_FOLLOW_UPS = 6
 PARALLEL_DOWNLOADS = 6
+LANDMARK_PAPERS = 4        # technical decks: the most-cited papers with a key term in their title
 FULL_TEXTS_PER_SEARCH = 2   # technical decks: papers per search read in full (the rest by their abstract)
+MIN_FACTS = 15             # after a search limit was hit, fewer facts than this: stop instead of a thin deck
+TOO_MANY_REQUESTS = 429    # the HTTP status a service sends when its limit is reached
+
+
+class SearchUnavailable(Exception):
+    """The search services refuse us (usually a daily limit), so a deck made now would be empty."""
 
 
 @dataclass
@@ -44,6 +51,7 @@ class Library:
     sources: list[Source] = field(default_factory=list)
     facts: list[Fact] = field(default_factory=list)
     seen: set[str] = field(default_factory=set)  # URLs and DOIs already considered
+    paper_search_off: bool = False   # OpenAlex said "limit reached": do not ask it again this run
 
     @staticmethod
     def _keys(source: Source) -> set[str]:
@@ -139,6 +147,35 @@ def search_papers(egress: Egress, query: str) -> list[Source]:
     return papers
 
 
+def find_landmarks(egress: Egress, key_terms: list[str], how_many: int = LANDMARK_PAPERS) -> list[Source]:
+    """The most-cited papers of any year with a key term in their title ("World Models",
+    "Dream to Control ... world models"): the work a field builds on, which a search for recent
+    papers misses. Singular and plural forms of each term are both searched."""
+    found = []   # (times cited, paper)
+    for term in key_terms[:2]:
+        base = term.strip().rstrip("s")
+        for form in (base, base + "s"):
+            response = egress.get("https://api.openalex.org/works", purpose="find landmark papers", api=True,
+                                  params={"filter": f'title.search:"{form}",has_abstract:true',
+                                          "sort": "cited_by_count:desc", "per-page": how_many,
+                                          "select": "id,doi,title,publication_date,type,authorships,primary_location,"
+                                                    "biblio,abstract_inverted_index,cited_by_count,open_access,"
+                                                    "best_oa_location"})
+            response.raise_for_status()
+            for work in response.json().get("results", []):
+                paper = from_openalex(work, f"landmark: {form}")
+                if paper is not None:
+                    found.append((work.get("cited_by_count") or 0, paper))
+    found.sort(key=lambda item: -item[0])
+    papers, titles = [], set()
+    for _, paper in found:
+        if paper.title.lower() not in titles:
+            titles.add(paper.title.lower())
+            papers.append(paper)
+    egress.register(p.full_text_url for p in papers)
+    return papers[:how_many]
+
+
 def remove_duplicates(sources: list[Source]) -> list[Source]:
     """Both web queries may find the same page; keep its first appearance."""
     seen, unique = set(), []
@@ -160,7 +197,8 @@ def pick_web_sources(candidates: list[Source], limit: int) -> list[Source]:
 # ---------------------------------------------------------------- one round of research
 
 def research_question(llm, egress: Egress, plan: DeckPlan, library: Library, cache_dir,
-                      web_queries: list[str], paper_query: str | None, log=print, explain: bool = False) -> None:
+                      web_queries: list[str], paper_query: str | None, log=print, explain: bool = False,
+                      given_papers: list[Source] | None = None) -> None:
     """Search, read and extract facts for one set of queries; results go into the library.
     For data questions the second web query only looks at the past year; explanations can be any age."""
     web: list[Source] = []
@@ -174,13 +212,19 @@ def research_question(llm, egress: Egress, plan: DeckPlan, library: Library, cac
     web = pick_web_sources([s for s in web if library.is_new(s)], WEB_SOURCES_PER_QUESTION)
     library.remember(web)
 
-    papers: list[Source] = []
-    if paper_query:
+    papers: list[Source] = [p for p in given_papers or [] if library.is_new(p)]
+    library.remember(papers)
+    if paper_query and not library.paper_search_off:
         try:
-            papers = [p for p in search_papers(egress, paper_query) if library.is_new(p)][:PAPERS_PER_QUESTION]
-            library.remember(papers)
+            found = [p for p in search_papers(egress, paper_query) if library.is_new(p)][:PAPERS_PER_QUESTION]
+            library.remember(found)
+            papers += found
         except (httpx.HTTPError, EgressBlocked) as e:
-            log(f"    paper search failed ({paper_query!r}): {e}")
+            if is_limit_reached(e):
+                library.paper_search_off = True
+                log("    paper search (OpenAlex) limit reached: no more paper searches in this run")
+            else:
+                log(f"    paper search failed ({paper_query!r}): {e}")
 
     # Download the web pages several at a time; papers already have their abstract. For a technical
     # deck, the first papers with a free full-text copy are read in full (methods and results).
@@ -242,6 +286,53 @@ def _try_read(egress, source, cache_dir, log):
         return None
 
 
+# ---------------------------------------------------------------- are the search services working?
+
+def is_limit_reached(error: Exception) -> bool:
+    """True if a service answered "too many requests" (its limit is used up)."""
+    return isinstance(error, httpx.HTTPStatusError) and error.response.status_code == TOO_MANY_REQUESTS
+
+
+def resets_in(response: httpx.Response) -> str:
+    """"; it resets in about 5 hours", from the service's Retry-After header, or "" if it does not say."""
+    seconds = response.headers.get("retry-after", "")
+    if not seconds.isdigit():
+        return ""
+    hours = max(1, round(int(seconds) / 3600))
+    return f"; it resets in about {hours} hour(s)"
+
+
+def paper_search_problem(egress: Egress) -> str:
+    """"" if OpenAlex answers; otherwise a short reason, such as its daily limit being used up."""
+    try:
+        response = egress.get("https://api.openalex.org/works", purpose="check paper search", api=True,
+                              params={"filter": "has_abstract:true", "per-page": 1, "select": "id"})
+    except (httpx.HTTPError, EgressBlocked) as e:
+        return f"not reachable ({type(e).__name__})"
+    if response.status_code == TOO_MANY_REQUESTS:
+        return "daily limit reached" + resets_in(response)
+    if response.status_code != 200:
+        return f"answered with error {response.status_code}"
+    return ""
+
+
+def web_search_problem(egress: Egress) -> str:
+    """"" if SearXNG finds results; otherwise a short reason, such as the engines blocking us."""
+    try:
+        response = egress.get(f"{egress.searxng}/search", params={"q": "climate", "format": "json"},
+                              purpose="check web search")
+        response.raise_for_status()
+        answer = response.json()
+    except (httpx.HTTPError, EgressBlocked, ValueError) as e:
+        return f"not reachable ({type(e).__name__})"
+    if answer.get("results"):
+        return ""
+    refusals = [f"{engine}: {reason}" for engine, reason in answer.get("unresponsive_engines", [])]
+    if refusals:
+        return "no results, the search engines refuse us for now (" + "; ".join(refusals) + ")"
+    return "no results"
+
+
 # ---------------------------------------------------------------- gap review
 
 class FollowUp(BaseModel):
@@ -287,6 +378,29 @@ def review_coverage(llm, plan: DeckPlan, library: Library) -> list[FollowUp]:
 
 def run_research(llm, egress: Egress, plan: DeckPlan, cache_dir, log=print) -> Library:
     library = Library()
+    log("\nChecking the search services ...")
+    paper_problem = paper_search_problem(egress)
+    web_problem = web_search_problem(egress)
+    if paper_problem and web_problem:
+        raise SearchUnavailable(f"paper search (OpenAlex): {paper_problem}. Web search: {web_problem}.")
+    if paper_problem:
+        log(f"    paper search (OpenAlex): {paper_problem}; using web search only")
+        library.paper_search_off = True
+    if web_problem:
+        log(f"    web search: {web_problem}; using paper search only")
+    if not paper_problem and not web_problem:
+        log("    both working")
+
+    if plan.depth == "technical" and plan.key_terms and not library.paper_search_off:
+        log("\nLandmark papers (most cited, any year) ...")
+        try:
+            landmarks = find_landmarks(egress, plan.key_terms)
+        except (httpx.HTTPError, EgressBlocked) as e:
+            log(f"    landmark search failed: {e}")
+            if is_limit_reached(e):
+                library.paper_search_off = True
+            landmarks = []
+        research_question(llm, egress, plan, library, cache_dir, [], None, log, given_papers=landmarks)
     for question in plan.questions:
         log(f"\n{question.id}: {question.question}")
         queries = write_queries(llm, plan, question)
@@ -295,7 +409,11 @@ def run_research(llm, egress: Egress, plan: DeckPlan, cache_dir, log=print) -> L
                           explain=question.kind == "explain")
 
     log("\nReviewing coverage ...")
-    follow_ups = review_coverage(llm, plan, library)
+    try:
+        follow_ups = review_coverage(llm, plan, library)
+    except LLMError as e:  # a bad answer here only costs the follow-up searches, not the deck
+        log(f"    coverage review failed, going on without follow-up searches: {str(e)[:120]}")
+        follow_ups = []
     if not follow_ups:
         log("    coverage is good, no follow-up searches")
     kinds = {q.id: q.kind for q in plan.questions}
@@ -305,6 +423,12 @@ def run_research(llm, egress: Egress, plan: DeckPlan, cache_dir, log=print) -> L
                           web_queries=[] if follow_up.scholarly else [follow_up.query],
                           paper_query=follow_up.query if follow_up.scholarly else None, log=log,
                           explain=kinds[follow_up.question_id] == "explain")
+
+    # A search limit hit along the way can leave too little to write a real deck: say so plainly.
+    limit_hit = library.paper_search_off or bool(web_problem)
+    if limit_hit and len(library.facts) < MIN_FACTS:
+        raise SearchUnavailable(f"only {len(library.facts)} facts found, because a search limit was reached "
+                                f"during the research")
     return library
 
 
