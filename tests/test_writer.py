@@ -182,8 +182,9 @@ def test_without_a_usable_plan_the_facts_are_shared_out():
 def test_points_labelled_key_numbers_become_a_bullets_slide():
     from pptagent.writer import rescue_kind
     mislabelled = {**points("Side effects are common"), "kind": "key_numbers"}
-    llm = FakeLLM(outline(("key_numbers", ["F1"])), mislabelled)
+    llm = FakeLLM(outline(("key_numbers", ["F1"])), mislabelled, mislabelled, mislabelled, mislabelled)
     assert [(s.kind, s.title) for s in write(llm, high=1)] == [("bullets", "Side effects are common")]
+    assert "this must be a key_numbers slide" in llm.prompts[2]          # first asked again for real numbers
     real = {"kind": "key_numbers", "title": "T", "numbers": [{"value": "1%", "label": "x", "fact_id": "F1"}]}
     assert rescue_kind(real) is real                      # a real numbers slide is left alone
 
@@ -356,3 +357,45 @@ def test_a_repeated_empty_key_does_not_wipe_the_answer():
     from pptagent.writer import read_json
     assert read_json('{"slides": [1, 2], "slides": []}') == {"slides": [1, 2]}
     assert read_json('{"a": "", "a": "x"}') == {"a": "x"}
+
+
+def test_one_finding_said_twice_is_kept_once_but_different_results_stay():
+    from pptagent.writer import without_near_repeats
+    fact = lambda i, claim: Fact(id=f"F{i}", question_id="Q1", source_id="S1", claim=claim, quote="q")
+    a = fact(1, "AI models underpredict record-breaking event intensity.")
+    b = fact(2, "AI models underpredict record intensity across regions and lead times.")
+    c = fact(3, "UniVLA achieves 95.5% average success on LIBERO.")
+    d = fact(4, "pi0-FAST achieves 85.5% average success on LIBERO.")
+    assert [f.id for f in without_near_repeats([a, b, c, d])] == ["F1", "F3", "F4"]
+    assert without_near_repeats([b], already=[a]) == []
+
+
+def test_one_source_cannot_fill_a_section():
+    from pptagent.writer import MAX_FACTS_PER_SOURCE
+    many = {f"F{i}": Fact(id=f"F{i}", question_id="Q1", source_id="S2", claim=f"finding number {i} about topic {i}",
+                          quote="q") for i in range(10, 20)}
+    shown = section_facts(PLAN.sections[0], list(many.values()) + [FACTS["F1"]], SOURCES)
+    assert sum(f.source_id == "S2" for f in shown) == MAX_FACTS_PER_SOURCE and FACTS["F1"] in shown
+
+
+def test_points_that_repeat_earlier_ones_are_dropped():
+    from pptagent.writer import without_repeated_points
+    earlier = [Slide(kind="bullets", title="A", bullets=[{"text": "Frontier models score 57% on WorldPrediction-WM", "fact_ids": ["F1"]},
+                                                        {"text": "Dreamer learns latent dynamics with an RSSM", "fact_ids": ["F1"]}])]
+    slide = Slide(kind="bullets", title="B", bullets=[
+        {"text": "Frontier models barely score 57% on WorldPrediction-WM tasks", "fact_ids": ["F2"]},   # repeat
+        {"text": "Video world models lack physical consistency", "fact_ids": ["F2"]},
+        {"text": "Synthetic video data can cover long-tailed cases", "fact_ids": ["F2"]},
+        {"text": "Synthetic video data can cover rare long-tailed cases", "fact_ids": ["F2"]}])           # repeat on the slide
+    kept = without_repeated_points(slide, earlier, log=lambda m: None)
+    assert [b.text[:20] for b in kept.bullets] == ["Video world models l", "Synthetic video data"]
+    only_repeats = Slide(kind="bullets", title="C", bullets=earlier[0].bullets)
+    assert without_repeated_points(only_repeats, earlier, log=lambda m: None) is None
+
+
+def test_a_planned_diagram_is_not_quietly_replaced_by_points():
+    diagram = {"kind": "diagram", "title": "How it works", "notes": NOTES, "diagram": {"type": "steps", "nodes": [
+        {"label": "Encode", "fact_ids": ["F1"]}, {"label": "Predict"}, {"label": "Plan"}]}}
+    llm = FakeLLM(outline(("diagram", ["F1"])), points("Just points"), diagram)
+    slides = write(llm, high=1)
+    assert [s.kind for s in slides] == ["diagram"] and "this must be a diagram slide" in llm.prompts[2]

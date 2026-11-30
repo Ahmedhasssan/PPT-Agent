@@ -50,6 +50,8 @@ class FoundFacts(BaseModel):
 
 
 READER_PROMPT = """Read the text and find facts that answer the questions below.
+The presentation is about: {topic}. Only take facts about this topic. If the text is about
+something else (for example the same words used for a different subject), return {{"facts": []}}.
 
 Questions:
 {questions}
@@ -82,13 +84,15 @@ TECHNICAL_RULE = """- This is for a technical audience. Prefer technical specifi
 """
 
 
-def extract_facts(llm, source: Source, questions: list[Question], technical: bool = False) -> list[Fact]:
+def extract_facts(llm, source: Source, questions: list[Question], technical: bool = False,
+                  topic: str = "") -> list[Fact]:
     question_list = "\n".join(f"{q.id} ({q.kind}): {q.question}" for q in questions)
     known_ids = {q.id for q in questions}
     facts = []
     chunks = technical_chunks(source.text) if technical else split_text(source.text, CHUNK)[:MAX_CHUNKS]
     for chunk in chunks:
         prompt = READER_PROMPT.format(questions=question_list, title=source.title, text=chunk,
+                                      topic=topic or "the subject of the questions",
                                       technical=TECHNICAL_RULE if technical else "")
         answer = llm.structured("reader", prompt, FoundFacts, think=False, temperature=0, max_tokens=4000)
         for found in answer.facts:

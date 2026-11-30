@@ -14,6 +14,7 @@ often answers another.
 """
 from __future__ import annotations
 
+import re
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import date
@@ -196,13 +197,33 @@ def research_question(llm, egress: Egress, plan: DeckPlan, library: Library, cac
     for source in to_extract:
         if source.doi and library.has_doi(source.doi):
             continue  # the same paper, already found another way (its DOI is only known after reading)
+        if not is_on_topic(source, plan.key_terms):
+            log(f"    skipped (not about {', '.join(plan.key_terms)}): {source.title[:70]}")
+            continue
         try:
-            facts = extract_facts(llm, source, plan.questions, technical=plan.depth == "technical")
+            facts = extract_facts(llm, source, plan.questions, technical=plan.depth == "technical",
+                                  topic=plan.topic)
         except LLMError as e:  # one bad answer should not end the whole run
             log(f"    skipped (reader failed): {source.title[:60]}: {e}")
             continue
         library.add(source, facts)
         log(f"    {len(facts):2d} facts  tier {source.tier}  {source.title[:70] or source.url}")
+
+
+def is_on_topic(source: Source, key_terms: list[str]) -> bool:
+    """True if the source's title or text mentions at least one of the plan's key terms (plurals,
+    hyphens and case do not matter). Without key terms (older plans) every source counts."""
+    if not key_terms:
+        return True
+    text = re.sub(r"[-‐‑–]", " ", f"{source.title}\n{source.text}".lower())
+    for term in key_terms:
+        words = re.sub(r"[-‐‑–]", " ", term.lower()).split()
+        if not words:
+            continue
+        stem = " ".join(words[:-1] + [words[-1].rstrip("s")])   # "world models" -> "world model"
+        if stem and stem in text:
+            return True
+    return False
 
 
 def _try_full_text(egress, paper, cache_dir, log) -> str:

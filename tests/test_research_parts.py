@@ -255,3 +255,13 @@ def test_the_depth_the_user_chooses_wins():
     assert make_plan(planner, "VLA models", depth="technical").depth == "technical"
     assert '"technical" (chosen by the user)' in planner.prompt
     assert make_plan(planner, "VLA models").depth == "general"
+
+
+def test_sources_that_never_mention_the_key_terms_are_off_topic():
+    from pptagent.research import is_on_topic
+    weather = Source(url="https://x.org", title="Physics-based models outperform AI weather forecasts",
+                     text="AI models underpredict record-breaking extremes.")
+    dreamer = Source(url="https://y.org", title="Dreamer", text="We learn World-Models in latent space.")
+    assert not is_on_topic(weather, ["world model"])
+    assert is_on_topic(dreamer, ["world models"])          # plural, hyphen and case do not matter
+    assert is_on_topic(weather, [])                         # older plans have no key terms: keep everything

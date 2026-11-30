@@ -24,6 +24,11 @@ from .slides import MAX_TITLE_WORDS, Bullet, Deck, Slide, fact_ids_on, slide_pro
 from .sources import Source
 
 MAX_FACTS_SHOWN = 40     # per section; more would crowd the prompt
+MAX_FACTS_PER_SOURCE = 3 # per section: one source cannot fill a section on its own
+SAME_FINDING = 0.5       # share of meaningful words two claims must share to count as one finding
+COMMON_WORDS = {"that", "this", "with", "from", "have", "were", "which", "their", "they", "than", "these",
+                "those", "into", "such", "also", "more", "most", "when", "while", "where", "being", "been",
+                "about", "over", "under", "between", "after", "before", "other", "some", "each", "both"}
 SECTION_KINDS = ("bullets", "key_numbers", "comparison", "chart", "diagram", "image")
 FIXED_SLIDES = 3         # title, agenda and takeaways (the builder adds references after these)
 MAX_PER_SECTION = 5      # the most content slides one section may have
@@ -143,13 +148,22 @@ WRITING_RULES = """Rules:
 - A diagram's boxes and their order must come from the facts; if the facts give no order or
   steps, do not invent one.
 - Every point carries something specific from its fact: a number, a named example, how or why
-  something happens, or a direction of effect. No general statements such as "X is effective".
+  something happens, or a direction of effect. No general statements such as "X is effective"
+  or "reached high success".
+- Every number says what it measures: the metric, the benchmark or test, and the unit
+  ("2.28 mean squared error on the PushT benchmark", not "an error of 2.28").
+- Each point says something new: never repeat a point on this slide or an earlier one, and do
+  not start points with "Latest reported".
 - No citation marks or fact ids in the text; put fact ids in fact_ids (or fact_id) only.
 - Points at most 22 words. The title has at most 12 words and states the finding, not the
   topic: "Nausea is common; serious harms are rare", not "Risks and safety".
 - notes: 4-6 sentences (about 80-120 words) the presenter can say: explain the slide in plain
   words, give the context behind its points, and say why it matters for {audience}. Use only
   these facts."""
+
+
+KIND_PART = {"bullets": "points", "key_numbers": "numbers", "comparison": "two columns", "chart": "chart",
+             "diagram": "diagram", "image": "image query and caption"}
 
 
 REWRITE_PROMPT = """A fact-checker found claims on this slide of a research presentation ("{deck_title}",
@@ -173,10 +187,46 @@ Answer with the slide only, as JSON."""
 
 
 def section_facts(section: Section, facts: list[Fact], sources: dict[str, Source]) -> list[Fact]:
-    """The facts that answer this section's questions, best first: most trusted source, then newest."""
+    """The facts that answer this section's questions, best first (most trusted source, then newest),
+    with at most MAX_FACTS_PER_SOURCE from any one source (so one paper cannot fill a section) and
+    without facts that repeat a better one in other words."""
     relevant = [fact for fact in facts if fact.question_id in section.question_ids]
     relevant.sort(key=lambda fact: (sources[fact.source_id].tier, -year_of(sources[fact.source_id])))
-    return relevant[:MAX_FACTS_SHOWN]
+    shown, per_source = [], {}
+    for fact in without_near_repeats(relevant):
+        if per_source.get(fact.source_id, 0) < MAX_FACTS_PER_SOURCE:
+            shown.append(fact)
+            per_source[fact.source_id] = per_source.get(fact.source_id, 0) + 1
+    return shown[:MAX_FACTS_SHOWN]
+
+
+def claim_words(claim: str) -> set[str]:
+    """The words that carry a claim's meaning: lower case, numbers kept, short and common words left out."""
+    return {word for word in re.findall(r"[a-z0-9.%]+", claim.lower())
+            if (len(word) > 3 or any(c.isdigit() for c in word)) and word not in COMMON_WORDS}
+
+
+def similar(a: set[str], b: set[str]) -> bool:
+    """Two claims say nearly the same thing if they share at least half their meaningful words and
+    give no different numbers ("95.5% on LIBERO" and "85.5% on LIBERO" are two results, not one)."""
+    numbers_a = {word for word in a if any(c.isdigit() for c in word)}
+    numbers_b = {word for word in b if any(c.isdigit() for c in word)}
+    if numbers_a and numbers_b and numbers_a != numbers_b:
+        return False
+    return bool(a and b) and len(a & b) / min(len(a), len(b)) >= SAME_FINDING
+
+
+def without_near_repeats(facts: list[Fact], already: list[Fact] = ()) -> list[Fact]:
+    """The facts in order, leaving out any that says nearly what an earlier one (or one in
+    `already`) says: different sources often state one finding in slightly different words."""
+    kept_words = [claim_words(fact.claim) for fact in already]
+    kept = []
+    for fact in facts:
+        words = claim_words(fact.claim)
+        if not any(similar(words, other) for other in kept_words):
+            kept.append(fact)
+            kept_words.append(words)
+    return kept
 
 
 def year_of(source: Source) -> int:
@@ -199,7 +249,9 @@ def write_section(llm, plan: DeckPlan, section: Section, facts: dict[str, Fact],
     facts), then each slide written and checked on its own. (`low` is kept for the caller's
     budget; a slide that cannot be made right is left out rather than shown.)"""
     used = {fact_id for slide in earlier or [] for fact_id in fact_ids_on(slide)}
-    shown = [fact for fact in section_facts(section, list(facts.values()), sources) if fact.id not in used]
+    used_facts = [facts[fact_id] for fact_id in used if fact_id in facts]
+    shown = without_near_repeats([fact for fact in section_facts(section, list(facts.values()), sources)
+                                  if fact.id not in used], already=used_facts)   # nothing said twice
     if not shown:
         log(f"    no facts for {section.title!r}; section left out")
         return []
@@ -293,12 +345,45 @@ def write_slide(llm, context: SectionContext, planned: PlannedSlide, facts: dict
                 earlier: list[Slide], log=print) -> Slide | None:
     """One slide as planned, checked; mistakes go back to the model (REPAIR_ROUNDS times), a slide
     that is only thin gets one try to be fuller. A visual slide that cannot be made right is
-    tried once more as a bullets slide; None if even that fails."""
+    tried once more as a bullets slide; None if even that fails. Points that repeat an earlier
+    point (on this slide or before) are dropped."""
     slide = attempt_slide(llm, context, planned, facts, earlier, log)
     if slide is None and planned.kind != "bullets":
         log(f"    {planned.kind} slide did not work; trying it as a bullets slide")
         slide = attempt_slide(llm, context, planned.model_copy(update={"kind": "bullets"}), facts, earlier, log)
-    return slide
+    return without_repeated_points(slide, earlier, log) if slide is not None else None
+
+
+def said_on(slides: list[Slide]) -> list[set[str]]:
+    """The meaningful words of every point, number and column point on these slides."""
+    texts = []
+    for slide in slides:
+        texts += [bullet.text for bullet in slide.bullets]
+        texts += [f"{key.value} {key.label}" for key in slide.numbers]
+        texts += [bullet.text for column in slide.columns for bullet in column.bullets]
+    return [claim_words(text) for text in texts]
+
+
+def without_repeated_points(slide: Slide, earlier: list[Slide], log=print) -> Slide | None:
+    """The slide without points that say what an earlier point already said; None if a points
+    slide is left with fewer than 2 points (then it adds nothing new)."""
+    if not slide.bullets:
+        return slide
+    known = said_on(earlier)
+    kept = []
+    for bullet in slide.bullets:
+        words = claim_words(bullet.text)
+        if any(similar(words, other) for other in known):
+            log(f"    dropped a repeated point: {bullet.text[:80]}")
+            continue
+        kept.append(bullet)
+        known.append(words)
+    if len(kept) == len(slide.bullets):
+        return slide
+    if slide.kind in ("bullets",) and len(kept) < 2:
+        log(f"    slide {slide.title!r} left out: it only repeated earlier points")
+        return None
+    return slide.model_copy(update={"bullets": kept})
 
 
 def attempt_slide(llm, context: SectionContext, planned: PlannedSlide, facts: dict[str, Fact],
@@ -323,6 +408,8 @@ def attempt_slide(llm, context: SectionContext, planned: PlannedSlide, facts: di
     if best is not None:
         for problem in problems:
             log(f"    kept, though still thin: {problem.removeprefix(THIN)}")
+    else:
+        log(f"    {planned.kind} slide failed: " + " | ".join(p[:160] for p in problems[:2]))
     return best
 
 
@@ -371,8 +458,8 @@ def ask_for_slide(llm, prompt: str, kind: str, facts: dict[str, Fact]) -> tuple[
         slide = Slide.model_validate(rescue_kind(item))
     except ValidationError as e:
         return None, ["; ".join(error["msg"] for error in e.errors())]
-    if slide.kind not in (kind, "bullets"):   # rescue_kind may turn a mislabelled slide into bullets
-        return None, [f"this must be a {kind} slide, not a {slide.kind} slide"]
+    if slide.kind != kind:   # a planned diagram, chart or numbers slide must not quietly become points
+        return None, [f"this must be a {kind} slide (with its {KIND_PART[kind]}), not a {slide.kind} slide"]
     citation_problems = slide_problems(1, slide, facts)
     if citation_problems:
         return None, citation_problems
@@ -393,6 +480,8 @@ def rewrite_slide(llm, deck: Deck, slide: Slide, reasons: list[str], facts: dict
         facts="\n".join(f'{fact.id}: {fact.claim} (the source: "{fact.quote}")' for fact in cited),
         rules=WRITING_RULES.format(audience=deck.audience))
     rewritten, problems = ask_for_slide(llm, prompt, slide.kind, facts)
+    if rewritten is None and slide.kind != "bullets":   # the prompt allows a bullets slide instead
+        rewritten, problems = ask_for_slide(llm, prompt, "bullets", facts)
     if rewritten is None:
         return None
     return rewritten.model_copy(update={"picture": slide.picture} if rewritten.kind == "image" else {})

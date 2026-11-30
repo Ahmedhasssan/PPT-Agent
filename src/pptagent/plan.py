@@ -45,6 +45,9 @@ class PlanDraft(BaseModel):
     # technical: specialists (engineers, researchers, clinicians, developers) who want how things
     # work in detail; general: everyone else
     depth: Literal["general", "technical"] = "general"
+    # 1-3 short terms any source truly about the topic mentions ("world model"); sources that
+    # mention none of them are about something else and are skipped
+    key_terms: list[str] = Field(default=[], max_length=3)
     slide_count: int = Field(ge=5, le=30)
     sections: list[Section] = Field(min_length=2, max_length=8)
     questions: list[Question] = Field(min_length=4, max_length=MAX_QUESTIONS)
@@ -80,6 +83,9 @@ Write:
   or the most likely one), e.g. "business and HR leaders";
 - the domain: science_engineering, health_social or business_humanities;
 - the depth: {depth_rule};
+- key_terms: 1 to 3 short terms (1-3 words each) that any source truly about this topic must
+  mention, in their usual singular form, e.g. "world model" for world models in AI, "heat pump",
+  "GLP-1". Pick terms that a page about something else would not use;
 - {slides_rule};
 - 4 to 6 sections that tell a logical story: start from what the audience must understand
   first (what it is, how it works), then the evidence, then what it means for them;
