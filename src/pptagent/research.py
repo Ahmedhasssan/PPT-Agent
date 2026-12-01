@@ -18,6 +18,7 @@ import re
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import date
+from urllib.parse import urlsplit
 
 import httpx
 from pydantic import BaseModel, Field
@@ -120,6 +121,8 @@ def search_web(egress: Egress, query: str, recent: bool) -> list[Source]:
     results = egress.search(query, time_range="year" if recent else None)[:WEB_RESULTS_PER_QUERY]
     found = []
     for position, result in enumerate(results):
+        if not urlsplit(result["url"]).hostname:
+            continue   # a broken link with no website in it (Brave sometimes sends "http:///go/v1/...")
         tier = tier_for(result["url"])
         if tier is None:
             continue

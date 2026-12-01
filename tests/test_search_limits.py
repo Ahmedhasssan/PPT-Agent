@@ -70,3 +70,12 @@ def test_stops_when_a_limit_leaves_too_few_facts(monkeypatch):
     monkeypatch.setattr(research, "review_coverage", lambda *args: [])
     with pytest.raises(SearchUnavailable, match="only 0 facts"):
         run_research(None, FakeEgress(LIMIT, SEARX_OK), plan(), None, log=lambda line: None)
+
+
+def test_broken_links_from_search_are_skipped():
+    class Searx:
+        def search(self, query, time_range=None):
+            return [{"url": "http:///go/v1/AfbhXYZ", "title": "broken"},
+                    {"url": "https://www.who.int/news/x", "title": "good"}]
+    found = research.search_web(Searx(), "microplastics", recent=False)
+    assert [source.url for source in found] == ["https://www.who.int/news/x"]
