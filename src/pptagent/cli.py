@@ -32,6 +32,7 @@ from .llm import LLM, LLMError
 from .plan import STYLES, make_plan
 from .privacy import PrivacyGuard
 from .report import save_run
+from .draft import save_draft, write_draft
 from .research import SearchUnavailable, coverage_summary, run_research
 from .builder import build_deck
 from .slides import check_citations
@@ -47,6 +48,7 @@ REQUIRED = {
     "lead": ["completion", "tools"],
     "eyes": ["completion", "vision"],
     "checker": ["completion"],
+    "expert": ["completion"],
 }
 
 
@@ -206,9 +208,12 @@ def research_topic(cfg, llm, args) -> Path | None:
     for q in plan.questions:
         print(f"  {q.id}: {q.question}")
 
+    print("\nDrafting from the model's knowledge ...")
+    draft = write_draft(llm, plan)
+
     egress = Egress(cfg)
     try:
-        library = run_research(llm, egress, plan, cfg.paths.cache)
+        library = run_research(llm, egress, plan, cfg.paths.cache, named_papers=draft.papers)
     except SearchUnavailable as e:
         print(f"\nStopped: the search services are refusing requests right now. {e}")
         print("Search limit reached: please try again later.")
@@ -218,8 +223,10 @@ def research_topic(cfg, llm, args) -> Path | None:
 
     folder = cfg.paths.output / f"{slug(plan.title)}-{time.strftime('%Y%m%d-%H%M')}"
     save_run(folder, plan, library)
+    save_draft(folder, draft)
     network = egress.totals
-    print(f"\nResearch: {len(library.facts)} facts from {len(library.sources)} sources")
+    print(f"\nResearch: {len(library.facts)} facts from {len(library.sources)} sources, "
+          f"{sum(len(points) for points in draft.points)} background points")
     for line in coverage_summary(plan, library):
         print(f"  {line}")
     print(f"  network: {network['requests']} requests, {network['seconds'] / 60:.1f} min (several run at once), "

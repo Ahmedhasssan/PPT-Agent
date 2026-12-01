@@ -88,7 +88,11 @@ Write:
   "GLP-1". Pick terms that a page about something else would not use;
 - {slides_rule};
 - 4 to 6 sections that tell a logical story: start from what the audience must understand
-  first (what it is, how it works), then the evidence, then what it means for them;
+  first (what it is, how it works), then the evidence, then what it means for them. For a
+  technical deck, follow how an expert would teach the field, e.g. the core idea; its history
+  (the key systems in order); how the main methods work inside; competing approaches;
+  applications; open problems. Give sections specific titles, not generic ones such as
+  "Foundations" or "Evidence";
 - research questions (ids Q1, Q2, ...): 2 or 3 for EVERY section, {questions} in total. Each asks
   one thing, in plain searchable words, and has a kind:
   - "explain": what something is, how it works, why it happens or matters, how two things
@@ -131,7 +135,7 @@ def make_plan(llm, topic: str, *, audience: str | None = None, slides: int | Non
                    '"technical" if the audience are specialists (engineers, researchers, clinicians, '
                    'developers, analysts), else "general"',
     )
-    draft = llm.structured("lead", prompt, PlanDraft)
+    draft = llm.structured("expert", prompt, PlanDraft)   # the model that knows the field best plans the story
     if depth:
         draft = draft.model_copy(update={"depth": depth})
     return DeckPlan(

@@ -18,7 +18,7 @@ import tomllib
 from dataclasses import dataclass
 from pathlib import Path
 
-ROLES = ["clerk", "reader", "lead", "eyes", "checker"]
+ROLES = ["clerk", "reader", "lead", "eyes", "checker", "expert"]
 PII_ACTIONS = ["ask", "redact", "stop"]
 
 # config.toml at the top of the project (two folders up from this file)

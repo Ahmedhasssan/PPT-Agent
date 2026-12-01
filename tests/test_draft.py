@@ -1,0 +1,121 @@
+"""The knowledge draft: the model's own expert points, checked, then used beside the sources."""
+from pptagent.builder import Citations, background_note
+from pptagent.draft import (KnowledgeDraft, background_facts, check_points, clean_points, has_statistic,
+                            is_background)
+from pptagent.facts import Fact
+from pptagent.factcheck import evidence_for, Claim
+from pptagent.research import same_title
+from pptagent.slides import Deck, Slide
+from pptagent.sources import Source
+from pptagent.writer import fact_lines
+
+
+class FakeChecker:
+    """Answers structured() with one prepared answer."""
+
+    def __init__(self, answer):
+        self.answer = answer
+
+    def structured(self, role, prompt, cls, **kw):
+        return cls.model_validate(self.answer)
+
+
+# ---------------------------------------------------------------- no statistics from memory
+
+def test_statistics_are_found_but_years_and_names_are_not():
+    assert has_statistic("DreamerV3 generalizes to 150 tasks")
+    assert has_statistic("about 30% fewer samples")
+    assert not has_statistic("Ha and Schmidhuber introduced World Models in 2018")
+    assert not has_statistic("GPT-4, Llama 3 and Qwen 2.5 are language models")
+
+
+def test_clean_points_drop_statistics_and_long_points():
+    long_point = " ".join(["word"] * 40)
+    kept = clean_points(["RSSM splits the state into a deterministic and a stochastic part.",
+                         "It scores 92% on Atari.", long_point, "  "])
+    assert kept == ["RSSM splits the state into a deterministic and a stochastic part."]
+
+
+# ---------------------------------------------------------------- the checker reviews the draft
+
+def test_wrong_points_are_corrected_or_dropped():
+    draft = KnowledgeDraft(points=[], papers=[])
+    checker = FakeChecker({"verdicts": [
+        {"point": 1, "verdict": "correct"},
+        {"point": 2, "verdict": "wrong", "correction": "DreamerV3 was published in 2023."},
+        {"point": 3, "verdict": "wrong", "correction": ""},
+        {"point": 4, "verdict": "unsure"},
+    ]})
+    kept = check_points(checker, "world models", ["A", "DreamerV3 was published in 2021.", "C", "D"], draft)
+    assert kept == ["A", "DreamerV3 was published in 2023.", "D"]
+    assert draft.dropped == ["C"]
+    assert len(draft.corrected) == 1
+
+
+def test_points_stay_when_the_checker_gives_no_answer():
+    class Broken:
+        def structured(self, *args, **kw):
+            from pptagent.llm import LLMError
+            raise LLMError("no answer")
+    assert check_points(Broken(), "t", ["A", "B"], KnowledgeDraft(points=[], papers=[])) == ["A", "B"]
+
+
+# ---------------------------------------------------------------- background points as facts
+
+def test_background_points_become_b_facts_per_section():
+    facts = background_facts(KnowledgeDraft(points=[["a", "b"], ["c"]], papers=[]))
+    assert [f.id for f in facts] == ["B1", "B2", "B3"]
+    assert [f.question_id for f in facts] == ["background:1", "background:1", "background:2"]
+    assert all(is_background(f) and f.source_id == "" for f in facts)
+
+
+SOURCES = {"S1": Source(id="S1", url="https://doi.org/10.1/a", title="Dreamer paper", authors=["Dan Hafner"],
+                        container="ICLR", published="2020", kind="article", tier=1)}
+FACTS = {
+    "F1": Fact(id="F1", question_id="Q1", source_id="S1", claim="Dreamer learns from imagined rollouts.",
+               quote="Dreamer learns behaviors from imagined trajectories."),
+    "B1": Fact(id="B1", question_id="background:1", claim="RSSM has a deterministic and a stochastic state.",
+               quote="RSSM has a deterministic and a stochastic state."),
+}
+
+
+def test_writer_sees_background_lines():
+    lines = fact_lines([FACTS["B1"], FACTS["F1"]], SOURCES).splitlines()
+    assert lines[0] == "B1 | background | RSSM has a deterministic and a stochastic state."
+    assert lines[1].startswith("F1 | 2020 | tier 1 |")
+
+
+def test_checker_is_told_which_evidence_is_background():
+    evidence = evidence_for([Claim("x", ["B1", "F1"], "bullet")], FACTS)
+    assert evidence["B1"].startswith("(background knowledge)")
+    assert evidence["F1"] == "Dreamer learns behaviors from imagined trajectories."
+
+
+def test_background_points_get_no_citation_but_a_note():
+    slide = Slide(kind="bullets", title="How Dreamer works", bullets=[
+        {"text": "Two-part latent state", "fact_ids": ["B1"]},
+        {"text": "Learns in imagination", "fact_ids": ["F1"]}])
+    deck = Deck(title="T", audience="A", citation_style="IEEE", slides=[Slide(kind="title", title="T"), slide])
+    citations = Citations(deck, FACTS, SOURCES)
+    assert citations.in_text(["B1"]) == ""
+    assert citations.in_text(["B1", "F1"]) == "[1]"
+    assert len(citations.reference_list()) == 1
+    note = background_note(slide, citations)
+    assert "Two-part latent state" in note and "Learns in imagination" not in note
+
+
+# ---------------------------------------------------------------- finding the papers the draft names
+
+def test_same_title_ignores_case_and_punctuation_but_not_other_papers():
+    assert same_title("World models", "World Models")
+    assert same_title("Mastering Diverse Domains through World Models",
+                      "Mastering diverse domains through world models.")
+    assert not same_title("World Models for Weather Forecasting at Scale", "World Models")
+
+
+def test_points_already_made_in_an_earlier_section_are_left_out():
+    from pptagent.draft import without_repeats
+    earlier = ["World models suffer from compounding rollout errors over long horizons."]
+    points = ["World models suffer from compounding rollout errors over long imagined horizons.",
+              "JEPA predicts in an embedding space instead of reconstructing pixels."]
+    assert without_repeats(points, earlier) == points[1:]

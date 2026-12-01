@@ -7,6 +7,7 @@ reader  = "ornith:latest"     # pulls facts out of each source
 lead    = "ornith-1.5:35b"    # plans, researches, writes the slides (clearer, more precise than flint)
 eyes    = "qwen3.8:latest"    # sees images: checks pictures and finished slides
 checker = "flint:latest"      # independent fact-checker (a different model from the writer)
+expert  = "qwen3.8:latest"    # writes the knowledge draft: what an expert would teach (knows the field best)
 
 # These roles stay loaded. The other roles are big models, loaded one at a time so that two
 # of them never fill the Mac's memory together (that causes the swapping seen in the benchmark).

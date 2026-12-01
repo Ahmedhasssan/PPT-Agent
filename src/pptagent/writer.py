@@ -17,6 +17,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field, ValidationError, field_validator
 
+from .draft import is_background, load_background
 from .facts import Fact, is_a_finding
 from .llm import LLMError, json_part
 from .plan import DeckPlan, Section
@@ -79,6 +80,8 @@ It must answer these questions, each on at least one slide:
 {questions}
 {earlier}
 Facts you may use. Each line is: fact id | year | source trust (tier 1 is best) | fact
+Lines marked "background" (ids B1, B2, ...) are expert knowledge: how things work, the key
+methods and their history. Use them to teach; use the source facts (F ids) as evidence.
 {facts}
 
 Plan exactly {count} slides for this section.{first} For each slide give its kind, its idea
@@ -92,7 +95,8 @@ Plan exactly {count} slides for this section.{first} For each slide give its kin
 - table: 2-6 named systems, methods or options compared on the same 2-4 properties
   (e.g. model, parameters, training data, benchmark score), every value from a fact;
 - image: a photo of the thing being discussed, with 3-4 points beside it.
-Teach first, then prove: start with what {audience} must understand, then the evidence.
+Tell the section's story in a logical order. Teach first, then prove: start with what
+{audience} must understand (the background points), then the evidence from the sources.
 Make at least half of the slides visual (not bullets). Use each fact on one slide only. Skip
 facts that only give an example about one company, product or person. Prefer recent facts
 and tier 1-2 sources.
@@ -144,7 +148,8 @@ SLIDE_PROMPT = """You are writing one slide of a research presentation.
 Deck: "{deck_title}", for {audience}. Section: "{section_title}".
 This slide's idea: {idea}
 {earlier}
-Use ONLY these facts. Each line is: fact id | year | source trust (tier 1 is best) | fact
+Use ONLY these facts. Each line is: fact id | year | source trust (tier 1 is best) | fact.
+Lines marked "background" are expert knowledge (no source): use them to explain how things work.
 {facts}
 
 {kind_rule}
@@ -154,11 +159,14 @@ Answer with the slide only, as JSON."""
 
 
 WRITING_RULES = """Rules:
-- Say only what these facts support. Add nothing from your own knowledge: no causes, dates,
-  years, comparisons or trends that the facts do not state. The facts win over the slide's
-  idea: if they do not fully support the idea, say what they do support.
-- A diagram's boxes and their order must come from the facts; if the facts give no order or
-  steps, do not invent one.
+- Say only what these facts and background points support. Add nothing else from your own
+  knowledge: no causes, dates, years, comparisons or trends they do not state. They win over
+  the slide's idea: if they do not fully support the idea, say what they do support.
+- Every number (other than a year) comes from a source fact (an F id), copied exactly.
+  Background points (B ids) give no numbers.
+- Cite each point's ids: F ids for what the sources say, B ids for background knowledge.
+- A diagram's boxes and their order must come from the facts or background points; if they
+  give no order or steps, do not invent one.
 - Every point carries something specific from its fact: a number, a named example, how or why
   something happens, or a direction of effect. No general statements such as "X is effective"
   or "reached high success".
@@ -171,7 +179,7 @@ WRITING_RULES = """Rules:
   topic: "Nausea is common; serious harms are rare", not "Risks and safety".
 - notes: 4-6 sentences (about 80-120 words) the presenter can say: explain the slide in plain
   words, give the context behind its points, and say why it matters for {audience}. Use only
-  these facts."""
+  these facts and background points."""
 
 
 KIND_PART = {"bullets": "points", "key_numbers": "numbers", "comparison": "two columns", "chart": "chart",
@@ -185,7 +193,7 @@ for {audience}) that its facts do not support:
 The slide now:
 {slide}
 
-Its facts. Each line is: fact id: the fact (the source's own words)
+Its facts. Each line is: fact id: the fact (the source's own words; B ids are background knowledge)
 {facts}
 
 Write the slide again as a {kind} slide that says only what these facts support: correct or
@@ -246,9 +254,13 @@ def year_of(source: Source) -> int:
 
 
 def fact_lines(facts: list[Fact], sources: dict[str, Source]) -> str:
-    """One line per fact, as the prompt shows them: "F12 | 2025 | tier 1 | the claim" """
+    """One line per fact, as the prompt shows them: "F12 | 2025 | tier 1 | the claim",
+    or "B3 | background | the point" for the knowledge draft's points."""
     lines = []
     for fact in facts:
+        if is_background(fact):   # a knowledge-draft point: no source, no year
+            lines.append(f"{fact.id} | background | {fact.claim}")
+            continue
         source = sources[fact.source_id]
         lines.append(f"{fact.id} | {source.year or 'n.d.'} | tier {source.tier} | {fact.claim}")
     return "\n".join(lines)
@@ -256,14 +268,17 @@ def fact_lines(facts: list[Fact], sources: dict[str, Source]) -> str:
 
 def write_section(llm, plan: DeckPlan, section: Section, facts: dict[str, Fact], sources: dict[str, Source],
                   low: int, high: int, log=print, earlier: list[Slide] | None = None,
-                  visual: str = "") -> list[Slide]:
+                  visual: str = "", background: list[Fact] | None = None) -> list[Slide]:
     """The content slides for one section: first a short plan of up to `high` slides (kind, idea,
-    facts), then each slide written and checked on its own. (`low` is kept for the caller's
+    facts), then each slide written and checked on its own. `background` holds the section's
+    points from the knowledge draft (B ids), which the slides may use beside the source facts. (`low` is kept for the caller's
     budget; a slide that cannot be made right is left out rather than shown.)"""
     used = {fact_id for slide in earlier or [] for fact_id in fact_ids_on(slide)}
     used_facts = [facts[fact_id] for fact_id in used if fact_id in facts]
     shown = without_near_repeats([fact for fact in section_facts(section, list(facts.values()), sources)
                                   if fact.id not in used], already=used_facts)   # nothing said twice
+    # the section's background points come first: they teach the idea, the facts prove it
+    shown = [fact for fact in background or [] if fact.id not in used] + shown
     if not shown:
         log(f"    no facts for {section.title!r}; section left out")
         return []
@@ -652,12 +667,14 @@ def write_deck(llm, plan: DeckPlan, facts: dict[str, Fact], sources: dict[str, S
     budget = slide_budget(plan, list(facts.values()))
     dividers = uses_dividers(plan)
     body, content, covered, visuals = [], [], [], []
-    for section, (low, high) in zip(plan.sections, budget):
+    for number, (section, (low, high)) in enumerate(zip(plan.sections, budget), start=1):
+        background = [fact for fact in facts.values() if fact.question_id == f"background:{number}"]
         explains = any(q.kind == "explain" for q in plan.questions if q.id in section.question_ids)
         visual = suggest_visual(section, section_facts(section, list(facts.values()), sources), visuals, explains)
         visuals.append(visual)
         log(f"\n{section.title}: asking for {low}-{high} slide(s)" + (f", starting with a {visual}" if visual else ""))
-        slides = write_section(llm, plan, section, facts, sources, low, high, log, earlier=content, visual=visual)
+        slides = write_section(llm, plan, section, facts, sources, low, high, log, earlier=content, visual=visual,
+                               background=background)
         if not slides:
             continue
         covered.append((section.title, [slide.title for slide in slides]))
@@ -695,9 +712,10 @@ def fit_words(text: str, limit: int) -> str:
 
 
 def load_research(folder: Path) -> tuple[DeckPlan, dict[str, Fact], dict[str, Source]]:
-    """Read a research run (plan.json, evidence.json, sources.json) back in."""
+    """Read a research run (plan.json, evidence.json, background.json, sources.json) back in."""
     plan = DeckPlan.model_validate_json((folder / "plan.json").read_text())
     facts = [Fact(**item) for item in json.loads((folder / "evidence.json").read_text())]
+    facts += load_background(folder)   # the knowledge draft's points (B1, B2, ...), if this run has them
     sources = [Source(**item) for item in json.loads((folder / "sources.json").read_text())]
     findings = [fact for fact in facts if is_a_finding(fact.claim)]   # older runs may hold "the text does not say..."
     return plan, {fact.id: fact for fact in findings}, {source.id: source for source in sources}

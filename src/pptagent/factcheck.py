@@ -2,7 +2,8 @@
 Fact-check the written deck with an independent model: the "checker", a different model from
 the writer, so a mistake by one is not simply repeated by the other.
 
-Every claim on every slide is checked against the exact quotes of the facts behind it:
+Every claim on every slide is checked against the exact quotes of the facts behind it (or,
+for background points from the knowledge draft, against the checker's own knowledge):
   - each point, big number, chart value, comparison point and diagram box;
   - the order of a diagram's steps;
   - the slide title (against all the facts on the slide);
@@ -23,6 +24,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field, ValidationError
 
+from .draft import is_background
 from .facts import Fact
 from .llm import LLMError
 from .diagrams import arrows
@@ -122,6 +124,10 @@ For EVERY claim decide, using only the evidence above:
 - "supported": the evidence says this, including any number exactly;
 - "partly": broadly true but overstated, missing a condition, or mixing up details;
 - "unsupported": the evidence does not say this, or contradicts it.
+Evidence marked "(background knowledge)" is not from a source: it is expert knowledge from
+the knowledge draft. A claim resting on it is "supported" if it is accurate by established
+knowledge of the field, "partly" if a name, date or detail is wrong, and "unsupported" if it
+is false. Use your own knowledge only for such claims; numbers must always come from a source.
 A title is supported if it fairly sums up what the evidence says. For an order of steps,
 judge whether the evidence supports that order. For each "partly" claim, also write a
 correction: the same claim, rewritten so the evidence fully supports it (keep units exact)."""
@@ -144,7 +150,9 @@ def evidence_for(claims: list[Claim], facts: dict[str, Fact]) -> dict[str, str]:
     evidence = {}
     for claim in claims:
         for fact_id in claim.fact_ids:
-            if fact_id in facts:
+            if fact_id in facts and is_background(facts[fact_id]):
+                evidence[fact_id] = f"(background knowledge) {facts[fact_id].quote}"
+            elif fact_id in facts:
                 evidence[fact_id] = facts[fact_id].quote
     return evidence
 

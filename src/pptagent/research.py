@@ -40,6 +40,9 @@ LANDMARK_PAPERS = 4        # technical decks: the most-cited papers with a key t
 FULL_TEXTS_PER_SEARCH = 2   # technical decks: papers per search read in full (the rest by their abstract)
 MIN_FACTS = 15             # after a search limit was hit, fewer facts than this: stop instead of a thin deck
 TOO_MANY_REQUESTS = 429    # the HTTP status a service sends when its limit is reached
+FULL_TEXTS_NAMED = 4       # technical decks: the key papers (landmarks, named ones) read in full
+MAX_NAMED_PAPERS = 12      # papers named by the knowledge draft that are looked up
+SAME_TITLE = 0.7           # share of words two titles must share to be the same paper
 
 
 class SearchUnavailable(Exception):
@@ -179,6 +182,37 @@ def find_landmarks(egress: Egress, key_terms: list[str], how_many: int = LANDMAR
     return papers[:how_many]
 
 
+def find_named_papers(egress: Egress, titles: list[str], log=print) -> list[Source]:
+    """The papers the knowledge draft names, looked up by title in OpenAlex (any year). A paper is
+    kept only if the title found matches the one asked for, so a misremembered title finds nothing
+    rather than a different paper."""
+    papers = []
+    for title in titles[:MAX_NAMED_PAPERS]:
+        response = egress.get("https://api.openalex.org/works", purpose="find named paper", api=True, params={
+            "search": title, "filter": "has_abstract:true", "per-page": 3,
+            "select": "id,doi,title,publication_date,type,authorships,primary_location,biblio,"
+                      "abstract_inverted_index,cited_by_count,open_access,best_oa_location"})
+        response.raise_for_status()
+        for work in response.json().get("results", []):
+            paper = from_openalex(work, f"named: {title}")
+            if paper is not None and same_title(paper.title, title):
+                papers.append(paper)
+                break
+        else:
+            log(f"    not found: {title[:80]}")
+    egress.register(p.full_text_url for p in papers)
+    return papers
+
+
+def same_title(found: str, wanted: str) -> bool:
+    """True if two titles share most of their words ("World Models" vs "World models")."""
+    found_words = set(re.findall(r"[a-z0-9]+", found.lower()))
+    wanted_words = set(re.findall(r"[a-z0-9]+", wanted.lower()))
+    if not found_words or not wanted_words:
+        return False
+    return len(found_words & wanted_words) / max(len(found_words), len(wanted_words)) >= SAME_TITLE
+
+
 def remove_duplicates(sources: list[Source]) -> list[Source]:
     """Both web queries may find the same page; keep its first appearance."""
     seen, unique = set(), []
@@ -231,7 +265,8 @@ def research_question(llm, egress: Egress, plan: DeckPlan, library: Library, cac
 
     # Download the web pages several at a time; papers already have their abstract. For a technical
     # deck, the first papers with a free full-text copy are read in full (methods and results).
-    full = [p for p in papers if p.full_text_url][:FULL_TEXTS_PER_SEARCH] if plan.depth == "technical" else []
+    full_texts = FULL_TEXTS_NAMED if given_papers else FULL_TEXTS_PER_SEARCH
+    full = [p for p in papers if p.full_text_url][:full_texts] if plan.depth == "technical" else []
     with ThreadPoolExecutor(PARALLEL_DOWNLOADS) as pool:
         read = list(pool.map(lambda s: _try_read(egress, s, cache_dir, log), web))
         bodies = list(pool.map(lambda p: _try_full_text(egress, p, cache_dir, log), full))
@@ -379,7 +414,9 @@ def review_coverage(llm, plan: DeckPlan, library: Library) -> list[FollowUp]:
 
 # ---------------------------------------------------------------- the whole step
 
-def run_research(llm, egress: Egress, plan: DeckPlan, cache_dir, log=print) -> Library:
+def run_research(llm, egress: Egress, plan: DeckPlan, cache_dir, log=print,
+                 named_papers: list[str] = ()) -> Library:
+    """All the research for a plan. named_papers: titles from the knowledge draft, looked up first."""
     library = Library()
     log("\nChecking the search services ...")
     paper_problem = paper_search_problem(egress)
@@ -404,6 +441,16 @@ def run_research(llm, egress: Egress, plan: DeckPlan, cache_dir, log=print) -> L
                 library.paper_search_off = True
             landmarks = []
         research_question(llm, egress, plan, library, cache_dir, [], None, log, given_papers=landmarks)
+    if named_papers and not library.paper_search_off:
+        log("\nPapers named in the knowledge draft ...")
+        try:
+            named = find_named_papers(egress, list(named_papers), log)
+        except (httpx.HTTPError, EgressBlocked) as e:
+            log(f"    named paper search failed: {e}")
+            if is_limit_reached(e):
+                library.paper_search_off = True
+            named = []
+        research_question(llm, egress, plan, library, cache_dir, [], None, log, given_papers=named)
     for question in plan.questions:
         log(f"\n{question.id}: {question.question}")
         queries = write_queries(llm, plan, question)

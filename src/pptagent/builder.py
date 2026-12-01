@@ -72,13 +72,20 @@ class Citations:
         self.facts = facts
         self.sources = sources
         self.number: dict[str, int] = {}  # source id -> reference number
-        for fact_id in cited_fact_ids(deck):
+        for fact_id in self.sourced(cited_fact_ids(deck)):
             source_id = facts[fact_id].source_id
             if source_id not in self.number:
                 self.number[source_id] = len(self.number) + 1
 
+    def sourced(self, fact_ids: list[str]) -> list[str]:
+        """The fact ids that come from a source; background points (B ids) have none, so they
+        get no citation and no reference (the speaker notes list them instead)."""
+        return [fact_id for fact_id in fact_ids if fact_id in self.facts
+                and self.facts[fact_id].source_id in self.sources]
+
     def in_text(self, fact_ids: list[str]) -> str:
         """["F3", "F7"] -> "[1], [4]"   or   "(Doe, 2025; Roe & Li, 2026)";  [] -> "" """
+        fact_ids = self.sourced(fact_ids)
         if not fact_ids:
             return ""
         source_ids = without_repeats([self.facts[fact_id].source_id for fact_id in fact_ids])
@@ -97,6 +104,7 @@ class Citations:
 
     def entries_for(self, fact_ids: list[str]) -> list[str]:
         """Full references for the sources behind these facts, for one slide's speaker notes."""
+        fact_ids = self.sourced(fact_ids)
         source_ids = without_repeats([self.facts[fact_id].source_id for fact_id in fact_ids])
         return [self.label(source_id) + reference(self.sources[source_id], self.style) for source_id in source_ids]
 
@@ -616,13 +624,30 @@ def build_deck(deck: Deck, facts: dict[str, Fact], sources: dict[str, Source], p
         if spec.kind == "image" and spec.picture:
             pictures += 1
         make_slide(slide, spec, theme, citations, folder, number, design, photo_right=pictures % 2 == 0)
-        add_notes(slide, spec.notes + photo_note(spec), citations.entries_for(fact_ids_on(spec)))
+        add_notes(slide, spec.notes + photo_note(spec) + background_note(spec, citations),
+                  citations.entries_for(fact_ids_on(spec)))
     references_slides(presentation, citations, theme)
     list_notes_master(presentation)
     set_properties(presentation, deck)
     path.parent.mkdir(parents=True, exist_ok=True)
     presentation.save(path)
     return path
+
+
+def background_note(spec: Slide, citations: Citations) -> str:
+    """For the speaker notes: the points on this slide that rest only on background knowledge
+    (the knowledge draft, checked by the fact-checker) rather than on a cited source."""
+    parts = [(bullet.text, bullet.fact_ids) for bullet in spec.bullets]
+    parts += [(bullet.text, bullet.fact_ids) for column in spec.columns for bullet in column.bullets]
+    if spec.diagram:
+        parts += [(f"{node.label}: {node.detail}".rstrip(": "), node.fact_ids) for node in spec.diagram.nodes]
+    if spec.table:
+        parts += [(row.label, row.fact_ids) for row in spec.table.rows]
+    background = [text for text, fact_ids in parts if fact_ids and not citations.sourced(fact_ids)]
+    if not background or spec.kind in ("agenda", "title", "section"):
+        return ""
+    return ("\n\nBackground (from the model's knowledge, checked but not from a cited source):\n"
+            + "\n".join(f"- {text}" for text in background))
 
 
 def photo_note(spec: Slide) -> str:

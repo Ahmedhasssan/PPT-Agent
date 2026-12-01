@@ -25,6 +25,7 @@ import tomllib
 from datetime import datetime
 from pathlib import Path
 
+from .draft import is_background
 from .slides import check_citations, fact_ids_on
 from .writer import load_deck, load_research
 
@@ -64,7 +65,9 @@ def score(folder: Path) -> dict:
     content = [slide for slide in deck.slides if slide.kind in CONTENT_KINDS]
     cited = {sources[facts[i].source_id].id for slide in deck.slides for i in fact_ids_on(slide)
              if i in facts and facts[i].source_id in sources}
-    used = {i for slide in deck.slides for i in fact_ids_on(slide)}
+    used_ids = {i for slide in deck.slides for i in fact_ids_on(slide) if i in facts}
+    used = {i for i in used_ids if not is_background(facts[i])}            # from sources
+    background_used = {i for i in used_ids if is_background(facts[i])}     # from the knowledge draft
     bullet_slides = [slide for slide in content if slide.kind == "bullets"]
     totals = json.loads((folder / "review.json").read_text()) if (folder / "review.json").exists() else {}
     claims = totals.get("claims_checked", 0)
@@ -72,7 +75,8 @@ def score(folder: Path) -> dict:
     return {
         "folder": folder.name,
         "slides": len(deck.slides),
-        "facts_found": len(facts),
+        "facts_found": sum(1 for fact in facts.values() if not is_background(fact)),
+        "background_used": len(background_used),
         "facts_used": len(used),
         "points_per_bullet_slide": round(sum(len(s.bullets) for s in bullet_slides) / len(bullet_slides), 1)
         if bullet_slides else 0,
@@ -131,8 +135,9 @@ def write_results(results: list[dict]) -> Path:
              "| Removed / corrected | Layout problems | Minutes |",
              "|---|---|---|---|---|---|---|---|---|---|"]
     depth = ["", "## Depth", "",
-             "| Topic | Facts used / found | Points per bullet slide | Visual slides | Pictures | Note words per slide |",
-             "|---|---|---|---|---|---|"]
+             "| Topic | Facts used / found | Background points used | Points per bullet slide | Visual slides "
+             "| Pictures | Note words per slide |",
+             "|---|---|---|---|---|---|---|"]
     for r in results:
         if r.get("failed"):
             lines.append(f"| {r['topic']} | {r['field']} | failed | | | | | | | {r['minutes']} |")
@@ -142,7 +147,8 @@ def write_results(results: list[dict]) -> Path:
         lines.append(f"| {r['topic']} | {r['field']} | {r['slides']} | {r['sources_cited']} ({r['sources_with_doi']}) "
                      f"| {r['broken_citations']} | {r['content_slides_cited']}% | {supported} "
                      f"| {r['removed']} / {r['corrected']} | {layout} | {r['minutes']} |")
-        depth.append(f"| {r['topic']} | {r['facts_used']} / {r['facts_found']} | {r['points_per_bullet_slide']} "
+        depth.append(f"| {r['topic']} | {r['facts_used']} / {r['facts_found']} | {r.get('background_used', 0)} "
+                     f"| {r['points_per_bullet_slide']} "
                      f"| {r['visual_slides']}% | {r['pictures']} | {r['note_words']} |")
     done = [r for r in results if not r.get("failed")]
     if done:

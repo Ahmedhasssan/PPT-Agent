@@ -23,5 +23,5 @@ def test_results_table(tmp_path, monkeypatch):
     assert "| Solar | engineering | 10 | 6 (4) | 0 | 100% | 90% of 40 | 2 / 1 | 1 | 9.5 |" in text
     assert "| Water | environment | failed |" in text
     assert "Finished 1 of 2" in text
-    assert "| Solar | 40 / 90 | 4.0 | 60% | 3 | 95 |" in text
+    assert "| Solar | 40 / 90 | 0 | 4.0 | 60% | 3 | 95 |" in text
     assert evaluate.summary_line(failed) == "FAILED after 3.0 min"
