@@ -79,3 +79,19 @@ def test_broken_links_from_search_are_skipped():
                     {"url": "https://www.who.int/news/x", "title": "good"}]
     found = research.search_web(Searx(), "microplastics", recent=False)
     assert [source.url for source in found] == ["https://www.who.int/news/x"]
+
+
+def test_nearly_used_up_paper_allowance_is_reported():
+    nearly = httpx.Response(200, headers={"x-ratelimit-remaining": "1", "retry-after": "3600"}, json={"results": []})
+    assert paper_search_problem(FakeEgress(nearly, SEARX_OK)).startswith("daily limit nearly used up")
+    plenty = httpx.Response(200, headers={"x-ratelimit-remaining": "900"}, json={"results": []})
+    assert paper_search_problem(FakeEgress(plenty, SEARX_OK)) == ""
+
+
+def test_only_one_deck_at_a_time(cfg):
+    import fcntl
+    from pptagent.cli import one_deck_at_a_time
+    with one_deck_at_a_time(cfg):
+        with open(cfg.paths.output / ".deck.lock", "w") as other:
+            with pytest.raises(BlockingIOError):   # a second deck cannot start meanwhile
+                fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)

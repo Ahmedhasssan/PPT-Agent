@@ -15,6 +15,7 @@ The pptagent command.
 from __future__ import annotations
 
 import argparse
+import fcntl
 import json
 import re
 import os
@@ -22,6 +23,7 @@ import shutil
 import subprocess
 import sys
 import time
+from contextlib import contextmanager
 from pathlib import Path
 
 import httpx
@@ -33,6 +35,7 @@ from .plan import STYLES, make_plan
 from .privacy import PrivacyGuard
 from .report import save_run
 from .draft import save_draft, write_draft
+from .paper_check import check_against_papers
 from .research import SearchUnavailable, coverage_summary, run_research
 from .builder import build_deck
 from .slides import check_citations
@@ -210,6 +213,7 @@ def research_topic(cfg, llm, args) -> Path | None:
 
     print("\nDrafting from the model's knowledge ...")
     draft = write_draft(llm, plan)
+    llm.unload_big()   # research only needs the small reader and clerk: give them the memory back
 
     egress = Egress(cfg)
     try:
@@ -220,6 +224,11 @@ def research_topic(cfg, llm, args) -> Path | None:
         return None
     finally:
         egress.close()
+
+    print("\nChecking the knowledge draft against the sources ...")
+    checked = check_against_papers(llm, plan, draft, library)
+    print(f"  {checked.supported} confirmed by a source, {checked.corrected} corrected from a source, "
+          f"{checked.dropped} dropped, {checked.not_found} not covered (kept as background)")
 
     folder = cfg.paths.output / f"{slug(plan.title)}-{time.strftime('%Y%m%d-%H%M')}"
     save_run(folder, plan, library)
@@ -277,7 +286,27 @@ def cmd_build(cfg, args) -> int:
     return 0
 
 
+@contextmanager
+def one_deck_at_a_time(cfg):
+    """Only one deck is made at a time on this Mac, whether it was asked for in the terminal or
+    from the chat: two at once fight over the GPU's memory and both slow to a crawl. The lock is
+    a file in the output folder; the system frees it when the process ends, even after a crash."""
+    cfg.paths.output.mkdir(parents=True, exist_ok=True)
+    with open(cfg.paths.output / ".deck.lock", "w") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            print("Waiting for another deck to finish ...", flush=True)
+            fcntl.flock(lock, fcntl.LOCK_EX)   # waits here until the other deck is done
+        yield
+
+
 def cmd_make(cfg, args) -> int:
+    with one_deck_at_a_time(cfg):
+        return make_one_deck(cfg, args)
+
+
+def make_one_deck(cfg, args) -> int:
     started = time.time()
     llm = LLM(cfg)
     folder = research_topic(cfg, llm, args)

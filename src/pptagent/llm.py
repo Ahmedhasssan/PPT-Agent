@@ -26,6 +26,7 @@ from .config import Config
 
 T = TypeVar("T", bound=BaseModel)
 
+UNLOAD_WAIT_SECONDS = 90   # how long to wait for Ollama to free a model's memory
 
 class LLMError(Exception):
     pass
@@ -238,10 +239,33 @@ class LLM:
         another big one overflows the GPU's memory and runs many times slower."""
         if self.big_model_loaded == model:
             return
-        for loaded in self.loaded_models():
-            if loaded != model:
-                self.unload(loaded)
+        others = [loaded for loaded in self.loaded_models() if loaded != model]
+        for loaded in others:
+            self.unload(loaded)
+        self.wait_until_unloaded(others)
         self.big_model_loaded = model
+
+    def unload_big(self) -> None:
+        """Unload the big model in use (if any) and wait until it is gone, e.g. when a step that
+        needed it is done and the next step only uses the small resident models."""
+        if self.big_model_loaded:
+            model = self.big_model_loaded
+            self.unload(model)
+            self.wait_until_unloaded([model])
+
+    def wait_until_unloaded(self, models: list[str], seconds: float = UNLOAD_WAIT_SECONDS) -> bool:
+        """Wait until Ollama no longer holds these models. Unloading usually takes a second, but a
+        model can hang in "Stopping..." for minutes while still holding its memory; the next model
+        then runs many times slower (this left a whole research step with empty answers).
+        True if they are gone; False (with a warning) if they were still there after `seconds`."""
+        deadline = time.time() + seconds
+        while time.time() < deadline:
+            if not set(models) & set(self.loaded_models()):
+                return True
+            time.sleep(1)
+        print(f"  warning: Ollama is still unloading {', '.join(models)}; the next steps may be slow "
+              f"(if this repeats, restart Ollama)")
+        return False
 
     def loaded_models(self) -> list[str]:
         try:

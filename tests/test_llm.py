@@ -17,7 +17,9 @@ def fake_ollama(replies: list[str], log: list[dict], loaded: list[str] | None = 
             return httpx.Response(200, json={"models": [{"name": name} for name in (loaded or [])]})
         body = json.loads(req.content)
         log.append({"path": req.url.path, **body})
-        if req.url.path == "/api/generate":  # unload
+        if req.url.path == "/api/generate":  # unload: like Ollama, forget the model
+            if loaded is not None and body.get("model") in loaded:
+                loaded.remove(body["model"])
             return httpx.Response(200, json={})
         return httpx.Response(200, json={"message": {"role": "assistant", "content": replies.pop(0)},
                                          "eval_count": 5, "done_reason": "stop"})
@@ -113,3 +115,15 @@ def test_schema_labels_are_dropped_but_title_fields_kept():
               "properties": {"title": {"title": "Title", "type": "string"}}, "required": ["title"]}
     assert without_labels(schema) == {"type": "object", "properties": {"title": {"type": "string"}},
                                       "required": ["title"]}
+
+
+def test_a_model_stuck_unloading_is_waited_for_then_reported(cfg, capsys):
+    stuck = ["qwen3.8:latest"]
+
+    def handler(req):   # Ollama that never lets go of the model ("Stopping...")
+        if req.url.path == "/api/ps":
+            return httpx.Response(200, json={"models": [{"name": name} for name in stuck]})
+        return httpx.Response(200, json={})
+    llm = LLM(cfg, transport=httpx.MockTransport(handler))
+    assert llm.wait_until_unloaded(stuck, seconds=0.1) is False
+    assert "still unloading qwen3.8:latest" in capsys.readouterr().out

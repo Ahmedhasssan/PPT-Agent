@@ -31,6 +31,9 @@ APPROXIMATELY = re.compile(r"^(approximately|approx\.?|about|around|roughly)\s+"
 # fact ids written into the text ("... renal failure. Fact IDs: F168"), but not "F1 score"
 FACT_ID_IN_TEXT = re.compile(r"\bF\d+\b(?! score)|\bfact ids?\b", re.I)
 
+# ids in square brackets anywhere in a point: "... GRU rollout [B11]", " [F2, B7]"
+BRACKETED_IDS = re.compile(r"\s*\[\s*([FB]\d+(\s*,\s*[FB]\d+)*)\s*\]")
+
 # fact ids at the end of a point: " (F174).", ". F162", " [F2, F7]", ". Fact IDs: F168"
 TRAILING_FACT_IDS = re.compile(r"[\s.;,]*[(\[]?\s*(fact ids?:?\s*)?(F\d+(\s*,\s*F\d+)*)\s*[)\]]?\s*\.?\s*$", re.I)
 
@@ -52,6 +55,10 @@ class Bullet(BaseModel):
         are still an error (see no_fact_ids_in_text)."""
         if not isinstance(data, dict) or not isinstance(data.get("text"), str):
             return data
+        bracketed = [i.upper() for found in BRACKETED_IDS.findall(data["text"]) for i in re.findall(r"[FB]\d+", found[0], re.I)]
+        if bracketed:   # "[B11]" written into the text: move it to fact_ids
+            data = {**data, "text": BRACKETED_IDS.sub("", data["text"]).strip(),
+                    "fact_ids": without_repeats(list(data.get("fact_ids") or []) + bracketed)}
         match = TRAILING_FACT_IDS.search(data["text"])
         if not match:
             return data

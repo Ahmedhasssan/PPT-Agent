@@ -40,7 +40,9 @@ LANDMARK_PAPERS = 4        # technical decks: the most-cited papers with a key t
 FULL_TEXTS_PER_SEARCH = 2   # technical decks: papers per search read in full (the rest by their abstract)
 MIN_FACTS = 15             # after a search limit was hit, fewer facts than this: stop instead of a thin deck
 TOO_MANY_REQUESTS = 429    # the HTTP status a service sends when its limit is reached
+MIN_SEARCH_CREDITS = 100   # OpenAlex credits a deck needs at least (one search costs 10)
 FULL_TEXTS_NAMED = 4       # technical decks: the key papers (landmarks, named ones) read in full
+ENOUGH_NAMED_PAPERS = 3    # found this many of the draft's papers: skip the landmark search
 MAX_NAMED_PAPERS = 12      # papers named by the knowledge draft that are looked up
 SAME_TITLE = 0.7           # share of words two titles must share to be the same paper
 
@@ -351,6 +353,10 @@ def paper_search_problem(egress: Egress) -> str:
         return "daily limit reached" + resets_in(response)
     if response.status_code != 200:
         return f"answered with error {response.status_code}"
+    # This check is a cheap request; a real search costs more. So also look at what is left.
+    remaining = response.headers.get("x-ratelimit-remaining", "")
+    if remaining.isdigit() and int(remaining) < MIN_SEARCH_CREDITS:
+        return "daily limit nearly used up" + resets_in(response)
     return ""
 
 
@@ -431,16 +437,7 @@ def run_research(llm, egress: Egress, plan: DeckPlan, cache_dir, log=print,
     if not paper_problem and not web_problem:
         log("    both working")
 
-    if plan.depth == "technical" and plan.key_terms and not library.paper_search_off:
-        log("\nLandmark papers (most cited, any year) ...")
-        try:
-            landmarks = find_landmarks(egress, plan.key_terms)
-        except (httpx.HTTPError, EgressBlocked) as e:
-            log(f"    landmark search failed: {e}")
-            if is_limit_reached(e):
-                library.paper_search_off = True
-            landmarks = []
-        research_question(llm, egress, plan, library, cache_dir, [], None, log, given_papers=landmarks)
+    named: list[Source] = []
     if named_papers and not library.paper_search_off:
         log("\nPapers named in the knowledge draft ...")
         try:
@@ -451,6 +448,18 @@ def run_research(llm, egress: Egress, plan: DeckPlan, cache_dir, log=print,
                 library.paper_search_off = True
             named = []
         research_question(llm, egress, plan, library, cache_dir, [], None, log, given_papers=named)
+    # the most-cited papers on the key terms, unless the draft's own key papers were found
+    if (plan.depth == "technical" and plan.key_terms and not library.paper_search_off
+            and len(named) < ENOUGH_NAMED_PAPERS):
+        log("\nLandmark papers (most cited, any year) ...")
+        try:
+            landmarks = find_landmarks(egress, plan.key_terms)
+        except (httpx.HTTPError, EgressBlocked) as e:
+            log(f"    landmark search failed: {e}")
+            if is_limit_reached(e):
+                library.paper_search_off = True
+            landmarks = []
+        research_question(llm, egress, plan, library, cache_dir, [], None, log, given_papers=landmarks)
     for question in plan.questions:
         log(f"\n{question.id}: {question.question}")
         queries = write_queries(llm, plan, question)

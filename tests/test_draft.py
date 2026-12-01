@@ -119,3 +119,11 @@ def test_points_already_made_in_an_earlier_section_are_left_out():
     points = ["World models suffer from compounding rollout errors over long imagined horizons.",
               "JEPA predicts in an embedding space instead of reconstructing pixels."]
     assert without_repeats(points, earlier) == points[1:]
+
+
+def test_bracketed_background_ids_move_out_of_the_text():
+    from pptagent.slides import Bullet
+    bullet = Bullet(text="Dreamer backpropagates through a small GRU latent rollout [B11]", fact_ids=["B11"])
+    assert bullet.text == "Dreamer backpropagates through a small GRU latent rollout"
+    assert bullet.fact_ids == ["B11"]
+    assert Bullet(text="Vitamin B12 matters [B3, F2]", fact_ids=[]).fact_ids == ["B3", "F2"]
