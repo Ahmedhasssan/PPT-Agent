@@ -48,6 +48,16 @@ search:
 outgoing:
   request_timeout: 6.0
   max_request_timeout: 12.0
+# More web engines, so one engine blocking us ("too many requests") does not stop a deck.
+# (Startpage stays off: it now asks for a captcha.)
+engines:
+  - name: bing
+    disabled: false
+  - name: yahoo
+    disabled: false
+  - name: mojeek
+    disabled: false
+    inactive: false
 EOF
 }
 
