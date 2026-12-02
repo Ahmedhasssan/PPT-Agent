@@ -88,7 +88,9 @@ slide give its title (at most {title_words} words, saying what the slide teaches
 {points_per_slide} points it teaches. The first slide delivers exactly what the section title
 and purpose promise, in plain terms (e.g. what the thing is, its parts and how they connect,
 what goes in and what comes out). Later slides go into specific systems, details and
-trade-offs. Each slide teaches one idea; no two slides make the same point.
+trade-offs. Each slide teaches one idea; no two slides make the same point. Every slide stays
+within this section's purpose: things that belong to another part of the deck (e.g. results,
+safety or public opinion in a section that explains how something works) are left for it.
 {depth_rule}
 Rules:
 - Each point is one clear sentence of at most 22 words and is specific: name the method,

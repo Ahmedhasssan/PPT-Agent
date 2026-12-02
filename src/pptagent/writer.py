@@ -51,6 +51,7 @@ MIN_NOTE_WORDS = 50     # speaker notes shorter than this do not explain the sli
 THIN = "thin: "         # marks problems with slides that are kept anyway
 MAX_PICTURES = 4        # photos or illustrations per deck
 MAX_DIAGRAMS = 2        # diagram slides per deck: boxes hold few words, so more makes a deck thin
+MAX_DIAGRAM_BOXES = 5   # a diagram with explaining points underneath: more boxes make all text tiny
 VISUAL_KINDS = ("key_numbers", "comparison", "chart", "diagram", "image", "table")
 REPAIR_ROUNDS = 2       # the second round only when a slide is wrong, not merely thin
 TAKEAWAYS_TITLE = "Key takeaways"
@@ -153,8 +154,9 @@ Example: {"kind": "chart", "title": "...", "chart": {"type": "column", "unit": "
 12 words) for how something works or a process ("steps"), dated events ("timeline"), a loop
 ("cycle"), or a system's parts ("architecture": each box lists in "feeds" the labels of the boxes
 it sends its output to, e.g. {"label": "Vision encoder", "feeds": ["Language model"]}).
-Boxes that state facts list their fact_ids. Also give 2-3 points in "bullets" that explain what
-the diagram shows (why the order or the links matter), each citing its ids.
+Boxes that state facts list their fact_ids. Use 3-5 boxes. Also give 2-3 short points (at most
+16 words each) in "bullets" that explain what the diagram shows (why the order or the links
+matter), each citing its ids.
 Example: {"kind": "diagram", "title": "...", "diagram": {"type": "steps", "nodes": [{"label":
 "Sunlight excites electrons", "detail": "...", "fact_ids": ["F2"]}, ...]}, "bullets": [{"text":
 "...", "fact_ids": ["F2"]}, ...], "notes": "..."}""",
@@ -194,6 +196,8 @@ WRITING_RULES = """Rules:
 - Say only what these facts and background points support. Add nothing else from your own
   knowledge: no causes, dates, years, comparisons or trends they do not state. They win over
   the slide's idea: if they do not fully support the idea, say what they do support.
+- Stay on the deck's topic ({topic}): leave out facts about something else (another product,
+  method or disease) unless the slide compares them with the topic and says so.
 - Every number (other than a year) comes from a source fact (an F id), copied exactly.
   Background points (B ids) give no numbers.
 - Cite each point's ids: F ids for what the sources say, B ids for background knowledge.
@@ -565,7 +569,7 @@ def slide_prompt(context: SectionContext, planned: PlannedSlide, earlier: list[S
     return SLIDE_PROMPT.format(deck_title=context.plan.title, audience=context.plan.audience,
                                section_title=context.section.title, idea=planned.idea,
                                earlier=already_said(earlier), facts=facts, kind_rule=KIND_RULES[planned.kind],
-                               rules=WRITING_RULES.format(audience=context.plan.audience))
+                               rules=WRITING_RULES.format(audience=context.plan.audience, topic=context.plan.topic))
 
 
 def read_json(text: str):
@@ -618,7 +622,7 @@ def rewrite_slide(llm, deck: Deck, slide: Slide, reasons: list[str], facts: dict
         deck_title=deck.title, audience=deck.audience, reasons="\n".join(f"- {reason}" for reason in reasons),
         slide=outline_of([slide]), kind=slide.kind, kind_rule=KIND_RULES[slide.kind],
         facts="\n".join(f'{fact.id}: {fact.claim} (the source: "{fact.quote}")' for fact in cited),
-        rules=WRITING_RULES.format(audience=deck.audience))
+        rules=WRITING_RULES.format(audience=deck.audience, topic=deck.title))
     rewritten, problems = ask_for_slide(llm, prompt, slide.kind, facts)
     if rewritten is None and slide.kind != "bullets":   # the prompt allows a bullets slide instead
         rewritten, problems = ask_for_slide(llm, prompt, "bullets", facts)
@@ -690,6 +694,9 @@ def thin_parts(position: int, slide: Slide) -> list[str]:
     if empty_cells:
         thin.append(f"{THIN}slide {position} ({slide.title!r}): rows {', '.join(empty_cells)} have empty cells; fill "
                     "every cell from the facts, or leave out the row or column they cannot fill")
+    if slide.diagram and slide.bullets and len(slide.diagram.nodes) > MAX_DIAGRAM_BOXES:
+        thin.append(f"{THIN}slide {position} ({slide.title!r}): use at most {MAX_DIAGRAM_BOXES} boxes, so the "
+                    "text stays readable")
     if slide.kind == "diagram" and len(slide.bullets) < 2:
         thin.append(f"{THIN}slide {position} ({slide.title!r}): add 2-3 points in \"bullets\" that explain "
                     "what the diagram shows")

@@ -469,7 +469,9 @@ def stay_awake() -> None:
     otherwise pauses until morning). macOS's own `caffeinate` lets go when this process ends;
     the screen may still turn off."""
     if shutil.which("caffeinate"):
-        subprocess.Popen(["caffeinate", "-i", "-w", str(os.getpid())],
+        # -i: no idle sleep; -s: no system sleep while on power (a Mac that dozed off once only
+        # woke for seconds every 15 minutes, and a 5-minute step took 4 hours)
+        subprocess.Popen(["caffeinate", "-i", "-s", "-w", str(os.getpid())],
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
