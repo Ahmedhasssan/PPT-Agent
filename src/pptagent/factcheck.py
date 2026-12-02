@@ -67,7 +67,8 @@ class FactCheck:
 def claims_on(slide: Slide) -> list[Claim]:
     """Every checkable statement on a slide, each with the facts it should rest on."""
     on_slide = fact_ids_on(slide)
-    claims = [Claim(slide.title, on_slide, "title")]
+    # a topic title from the expert's plan ("How the RSSM trains") claims nothing; its points are checked
+    claims = [] if slide.topic_title else [Claim(slide.title, on_slide, "title")]
     for number, bullet in enumerate(slide.bullets):
         claims.append(Claim(bullet.text, bullet.fact_ids, "bullet", number))
     for number, key in enumerate(slide.numbers):

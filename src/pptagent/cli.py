@@ -34,7 +34,7 @@ from .llm import LLM, LLMError
 from .plan import STYLES, make_plan
 from .privacy import PrivacyGuard
 from .report import save_run
-from .draft import save_draft, write_draft
+from .draft import load_draft, save_draft, write_draft
 from .paper_check import check_against_papers
 from .research import SearchUnavailable, coverage_summary, run_research
 from .builder import build_deck
@@ -42,7 +42,7 @@ from .slides import check_citations
 from .factcheck import fact_check
 from .images import find_images
 from .review import visual_review, write_report
-from .writer import load_deck, load_research, rewrite_slide, save_deck, write_deck
+from .writer import load_deck, load_research, refresh_agenda, rewrite_slide, save_deck, write_deck
 
 # What each role needs its model to support
 REQUIRED = {
@@ -232,10 +232,10 @@ def research_topic(cfg, llm, args) -> Path | None:
 
     folder = cfg.paths.output / f"{slug(plan.title)}-{time.strftime('%Y%m%d-%H%M')}"
     save_run(folder, plan, library)
-    save_draft(folder, draft)
+    save_draft(folder, draft)   # gives the unconfirmed points their B ids
     network = egress.totals
     print(f"\nResearch: {len(library.facts)} facts from {len(library.sources)} sources, "
-          f"{sum(len(points) for points in draft.points)} background points")
+          f"{sum(1 for points in draft.points for p in points if p.fact_id.startswith('B'))} background points")
     for line in coverage_summary(plan, library):
         print(f"  {line}")
     print(f"  network: {network['requests']} requests, {network['seconds'] / 60:.1f} min (several run at once), "
@@ -328,7 +328,7 @@ def write_and_build(cfg, llm, folder: Path, rewrite: bool = False, review: bool 
     if deck is None:
         print("\nWriting slides ...")
         llm.unload_resident()   # writing only needs the lead model; give it all the memory
-        deck = write_deck(llm, plan, facts, sources)
+        deck = write_deck(llm, plan, facts, sources, draft=load_draft(folder))
         save_deck(deck, folder)
     else:
         print("\nUsing the existing deck.json (add --rewrite to write the slides again)")
@@ -346,6 +346,7 @@ def write_and_build(cfg, llm, folder: Path, rewrite: bool = False, review: bool 
         checked = fact_check(llm, deck, facts,
                              rewrite=lambda slide, reasons: rewrite_slide(llm, deck, slide, reasons, facts))
         deck, fact_findings, claims_checked = checked.deck, checked.findings, checked.claims
+        deck = refresh_agenda(deck)   # a part whose slides were all removed leaves the agenda too
         print(f"  {len(fact_findings)} claim(s) flagged; details in review.md")
         save_deck(deck, folder)
 

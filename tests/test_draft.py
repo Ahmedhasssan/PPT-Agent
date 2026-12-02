@@ -1,7 +1,7 @@
 """The knowledge draft: the model's own expert points, checked, then used beside the sources."""
 from pptagent.builder import Citations, background_note
-from pptagent.draft import (KnowledgeDraft, background_facts, check_points, clean_points, has_statistic,
-                            is_background)
+from pptagent.draft import (DraftPoint, KnowledgeDraft, background_facts, check_points, clean_points,
+                            expert_slides, has_statistic, is_background)
 from pptagent.facts import Fact
 from pptagent.factcheck import evidence_for, Claim
 from pptagent.research import same_title
@@ -38,16 +38,20 @@ def test_clean_points_drop_statistics_and_long_points():
 
 # ---------------------------------------------------------------- the checker reviews the draft
 
+def points(*texts):
+    return [DraftPoint(text=text, slide=0) for text in texts]
+
+
 def test_wrong_points_are_corrected_or_dropped():
-    draft = KnowledgeDraft(points=[], papers=[])
+    draft = KnowledgeDraft(titles=[], points=[], papers=[])
     checker = FakeChecker({"verdicts": [
         {"point": 1, "verdict": "correct"},
         {"point": 2, "verdict": "wrong", "correction": "DreamerV3 was published in 2023."},
         {"point": 3, "verdict": "wrong", "correction": ""},
         {"point": 4, "verdict": "unsure"},
     ]})
-    kept = check_points(checker, "world models", ["A", "DreamerV3 was published in 2021.", "C", "D"], draft)
-    assert kept == ["A", "DreamerV3 was published in 2023.", "D"]
+    kept = check_points(checker, "world models", points("A", "DreamerV3 was published in 2021.", "C", "D"), draft)
+    assert [p.text for p in kept] == ["A", "DreamerV3 was published in 2023.", "D"]
     assert draft.dropped == ["C"]
     assert len(draft.corrected) == 1
 
@@ -57,16 +61,29 @@ def test_points_stay_when_the_checker_gives_no_answer():
         def structured(self, *args, **kw):
             from pptagent.llm import LLMError
             raise LLMError("no answer")
-    assert check_points(Broken(), "t", ["A", "B"], KnowledgeDraft(points=[], papers=[])) == ["A", "B"]
+    kept = check_points(Broken(), "t", points("A", "B"), KnowledgeDraft(titles=[], points=[], papers=[]))
+    assert [p.text for p in kept] == ["A", "B"]
 
 
 # ---------------------------------------------------------------- background points as facts
 
 def test_background_points_become_b_facts_per_section():
-    facts = background_facts(KnowledgeDraft(points=[["a", "b"], ["c"]], papers=[]))
-    assert [f.id for f in facts] == ["B1", "B2", "B3"]
-    assert [f.question_id for f in facts] == ["background:1", "background:1", "background:2"]
+    draft = KnowledgeDraft(titles=[["One"], ["Two"]], papers=[], points=[
+        [DraftPoint(text="a", slide=0), DraftPoint(text="b", slide=0, fact_id="F9")],   # b: confirmed by a source
+        [DraftPoint(text="c", slide=0)]])
+    facts = background_facts(draft)
+    assert [f.id for f in facts] == ["B1", "B2"]
+    assert [f.question_id for f in facts] == ["background:1", "background:2"]
     assert all(is_background(f) and f.source_id == "" for f in facts)
+    assert [p.fact_id for p in draft.points[0]] == ["B1", "F9"]   # each point knows its id
+
+
+def test_expert_slides_keep_order_titles_and_ids():
+    draft = KnowledgeDraft(titles=[["What it is", "Dropped slide", "How it trains"]], papers=[], points=[[
+        DraftPoint(text="a", slide=0, fact_id="B1"), DraftPoint(text="b", slide=0, fact_id="F9"),
+        DraftPoint(text="c", slide=2, fact_id="B2")]])
+    assert expert_slides(draft, 1) == [("What it is", ["B1", "F9"]), ("How it trains", ["B2"])]
+    assert expert_slides(draft, 2) == [] and expert_slides(None, 1) == []
 
 
 SOURCES = {"S1": Source(id="S1", url="https://doi.org/10.1/a", title="Dreamer paper", authors=["Dan Hafner"],
@@ -127,3 +144,26 @@ def test_bracketed_background_ids_move_out_of_the_text():
     assert bullet.text == "Dreamer backpropagates through a small GRU latent rollout"
     assert bullet.fact_ids == ["B11"]
     assert Bullet(text="Vitamin B12 matters [B3, F2]", fact_ids=[]).fact_ids == ["B3", "F2"]
+
+
+def test_trailing_background_ids_move_out_but_vitamin_b12_stays():
+    from pptagent.slides import Bullet
+    bullet = Bullet(text="DreamerV3's RSSM models transitions in one latent space, B1", fact_ids=["B1"])
+    assert bullet.text == "DreamerV3's RSSM models transitions in one latent space"
+    assert Bullet(text="Some people lack vitamin B12", fact_ids=["F1"]).text == "Some people lack vitamin B12"
+
+
+def test_a_point_that_only_recites_earlier_facts_is_a_repeat():
+    from pptagent.slides import Slide
+    from pptagent.writer import without_repeated_points
+    earlier = [Slide(kind="bullets", title="One", bullets=[
+        {"text": "RSSM couples transitions and action effects", "fact_ids": ["B1"]},
+        {"text": "Imagined rollouts train the actor-critic", "fact_ids": ["B2"]}])]
+    slide = Slide(kind="comparison", title="Two", columns=[
+        {"heading": "DreamerV3", "bullets": [{"text": "Joint continuous latent objective for both", "fact_ids": ["B1"]},
+                                             {"text": "Symlog rewards", "fact_ids": ["F3"]},
+                                             {"text": "Free bits on the KL loss", "fact_ids": ["F4"]}]},
+        {"heading": "IRIS", "bullets": [{"text": "Discrete tokens", "fact_ids": ["F5"]},
+                                        {"text": "Transformer dynamics", "fact_ids": ["F6"]}]}])
+    kept = without_repeated_points(slide, earlier, log=lambda line: None)
+    assert [b.text for b in kept.columns[0].bullets] == ["Symlog rewards", "Free bits on the KL loss"]

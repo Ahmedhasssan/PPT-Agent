@@ -16,8 +16,9 @@ from pathlib import Path
 from typing import Literal
 
 from pydantic import BaseModel, Field, ValidationError, field_validator
+from pydantic.json_schema import SkipJsonSchema
 
-from .draft import is_background, load_background
+from .draft import KnowledgeDraft, expert_slides, is_background, load_background
 from .facts import Fact, is_a_finding
 from .llm import LLMError, json_part
 from .plan import DeckPlan, Section
@@ -66,6 +67,7 @@ class PlannedSlide(BaseModel):
     kind: Literal["bullets", "key_numbers", "comparison", "chart", "diagram", "image", "table"]
     idea: str = Field(description="what this slide shows, in one sentence")
     fact_ids: list[str] = Field(description="ids of the facts this slide uses")
+    title: SkipJsonSchema[str] = ""   # the expert's title for this slide, kept as it is (set by code)
 
 
 class SectionOutline(BaseModel):
@@ -95,12 +97,37 @@ Plan exactly {count} slides for this section.{first} For each slide give its kin
 - table: 2-6 named systems, methods or options compared on the same 2-4 properties
   (e.g. model, parameters, training data, benchmark score), every value from a fact;
 - image: a photo of the thing being discussed, with 3-4 points beside it.
-Tell the section's story in a logical order. Teach first, then prove: start with what
-{audience} must understand (the background points), then the evidence from the sources.
+Tell the section's story in a logical order. The first slide delivers what the section title
+promises, directly and clearly (its title says it in a few words). Teach first, then prove:
+start with what {audience} must understand (the background points), then the evidence from the
+sources. Every slide serves this section's purpose; no two slides make the same point.
 Make at least half of the slides visual (not bullets). Use each fact on one slide only. Skip
 facts that only give an example about one company, product or person. Prefer recent facts
 and tier 1-2 sources.
 Answer as JSON: {{"slides": [{{"kind": "...", "idea": "...", "fact_ids": ["F1", "F7"]}}, ...]}}"""
+
+
+EXPERT_OUTLINE_PROMPT = """You are planning the slides of one section of a research presentation.
+
+Deck: "{deck_title}", for {audience}.
+This section: "{section_title}". Its purpose: {purpose}
+
+An expert has planned this section's slides, in teaching order. Keep every slide, in this order:
+{expert_slides}
+
+Facts from the sources. Each line is: fact id | year | source trust (tier 1 is best) | fact
+{facts}
+
+For EACH planned slide, in the same order, give:
+- kind: the layout that shows its idea best: diagram (how parts connect, a process, a
+  timeline or a cycle), table (named systems compared on the same properties), chart or
+  key_numbers (comparable numbers from the facts), comparison (two sides or options), image
+  (a physical thing a camera can show), or bullets (otherwise);
+- idea: the slide's title, as given;
+- fact_ids: the slide's own expert ids, plus 1-4 source facts (F ids) above that back it up or
+  give its numbers. Use each source fact on one slide only.
+Make at least half of the slides visual (not bullets) where the facts allow.
+Answer as JSON: {{"slides": [{{"kind": "...", "idea": "...", "fact_ids": ["B1", "F7"]}}, ...]}}"""
 
 
 KIND_RULES = {
@@ -268,10 +295,13 @@ def fact_lines(facts: list[Fact], sources: dict[str, Source]) -> str:
 
 def write_section(llm, plan: DeckPlan, section: Section, facts: dict[str, Fact], sources: dict[str, Source],
                   low: int, high: int, log=print, earlier: list[Slide] | None = None,
-                  visual: str = "", background: list[Fact] | None = None) -> list[Slide]:
+                  visual: str = "", background: list[Fact] | None = None,
+                  expert: list[tuple[str, list[str]]] | None = None) -> list[Slide]:
     """The content slides for one section: first a short plan of up to `high` slides (kind, idea,
     facts), then each slide written and checked on its own. `background` holds the section's
-    points from the knowledge draft (B ids), which the slides may use beside the source facts. (`low` is kept for the caller's
+    points from the knowledge draft (B ids), which the slides may use beside the source facts.
+    `expert` is the expert's plan for this section (each slide's title and point ids): when given,
+    the section has exactly those slides, in that order, with those titles. (`low` is kept for the caller's
     budget; a slide that cannot be made right is left out rather than shown.)"""
     used = {fact_id for slide in earlier or [] for fact_id in fact_ids_on(slide)}
     used_facts = [facts[fact_id] for fact_id in used if fact_id in facts]
@@ -279,11 +309,14 @@ def write_section(llm, plan: DeckPlan, section: Section, facts: dict[str, Fact],
                                   if fact.id not in used], already=used_facts)   # nothing said twice
     # the section's background points come first: they teach the idea, the facts prove it
     shown = [fact for fact in background or [] if fact.id not in used] + shown
-    if not shown:
+    if not shown and not expert:
         log(f"    no facts for {section.title!r}; section left out")
         return []
     context = SectionContext(plan, section, shown, sources)
-    outline = plan_section(llm, context, high, visual, earlier or [], log)
+    if expert:
+        outline = plan_expert_section(llm, context, expert, facts, log)
+    else:
+        outline = plan_section(llm, context, high, visual, earlier or [], log)
     log(f"    planned: {', '.join(planned.kind for planned in outline)}")
     slides: list[Slide] = []
     for number, planned in enumerate(outline, start=1):
@@ -329,6 +362,40 @@ def plan_section(llm, context: SectionContext, count: int, visual: str, earlier:
             log(f"    could not plan the section ({type(e).__name__})" + ("; trying again" if attempt == 1 else
                                                                          "; using a simple plan"))
     return checked_outline(outline, context.shown, count, visual)
+
+
+def plan_expert_section(llm, context: SectionContext, expert: list[tuple[str, list[str]]],
+                        facts: dict[str, Fact], log=print) -> list[PlannedSlide]:
+    """The expert's slides, each with a layout and supporting source facts chosen by the writer.
+    The expert's order, titles and point ids always stay; only the kind and the extra F ids come
+    from the model (a slide falls back to bullets with its own points if the model gives none)."""
+    lines = []
+    for number, (title, ids) in enumerate(expert, start=1):
+        lines.append(f"{number}. {title}")
+        lines += [f"   {fact_id}: {facts[fact_id].claim}" for fact_id in ids if fact_id in facts]
+    expert_ids = {fact_id for _, ids in expert for fact_id in ids}
+    sourced = [fact for fact in context.shown if fact.id not in expert_ids and not is_background(fact)]
+    prompt = EXPERT_OUTLINE_PROMPT.format(
+        deck_title=context.plan.title, audience=context.plan.audience, section_title=context.section.title,
+        purpose=context.section.purpose, expert_slides="\n".join(lines),
+        facts=fact_lines(sourced, context.sources) or "(none)")
+    answer: list[PlannedSlide] = []
+    try:
+        reply = llm.chat("lead", [{"role": "user", "content": prompt}], schema=SectionOutline.model_json_schema(),
+                         think=False, max_tokens=OUTLINE_TOKENS, timeout=OUTLINE_SECONDS)
+        answer = SectionOutline.model_validate(read_json(reply.text)).slides
+    except (LLMError, ValueError) as e:
+        log(f"    could not plan the layouts ({type(e).__name__}); using points slides")
+    known_sources = {fact.id for fact in sourced}
+    taken: set[str] = set()
+    planned = []
+    for number, (title, ids) in enumerate(expert):
+        chosen = answer[number] if number < len(answer) else None
+        extra = [i for i in (chosen.fact_ids if chosen else []) if i in known_sources and i not in taken]
+        taken |= set(extra)
+        planned.append(PlannedSlide(kind=chosen.kind if chosen else "bullets", idea=title,
+                                    fact_ids=[i for i in ids if i in facts] + extra, title=title))
+    return planned
 
 
 def checked_outline(outline: list[PlannedSlide], shown: list[Fact], count: int, visual: str) -> list[PlannedSlide]:
@@ -378,6 +445,8 @@ def write_slide(llm, context: SectionContext, planned: PlannedSlide, facts: dict
     if slide is None and planned.kind != "bullets":
         log(f"    {planned.kind} slide did not work; trying it as a bullets slide")
         slide = attempt_slide(llm, context, planned.model_copy(update={"kind": "bullets"}), facts, earlier, log)
+    if slide is not None and planned.title:   # the expert's title, so the slides follow its plan
+        slide = slide.model_copy(update={"title": fit_words(planned.title, MAX_TITLE_WORDS), "topic_title": True})
     return without_repeated_points(slide, earlier, log) if slide is not None else None
 
 
@@ -394,23 +463,33 @@ def said_on(slides: list[Slide]) -> list[set[str]]:
 def without_repeated_points(slide: Slide, earlier: list[Slide], log=print) -> Slide | None:
     """The slide without points that say what an earlier point already said; None if a points
     slide is left with fewer than 2 points (then it adds nothing new)."""
-    if not slide.bullets:
+    if not slide.bullets and not slide.columns:
         return slide
     known = said_on(earlier)
-    kept = []
-    for bullet in slide.bullets:
+    used_before = {fact_id for other in earlier for fact_id in fact_ids_on(other)}
+
+    def is_repeat(bullet: Bullet) -> bool:
+        """Says what an earlier point said: in similar words, or by citing only background points
+        already used (a background point is one statement, so citing it again repeats it)."""
         words = claim_words(bullet.text)
-        if any(similar(words, other) for other in known):
+        only_used_background = (bullet.fact_ids and all(i.startswith("B") for i in bullet.fact_ids)
+                                and set(bullet.fact_ids) <= used_before)
+        if any(similar(words, other) for other in known) or only_used_background:
             log(f"    dropped a repeated point: {bullet.text[:80]}")
-            continue
-        kept.append(bullet)
+            return True
         known.append(words)
-    if len(kept) == len(slide.bullets):
+        return False
+
+    kept = [bullet for bullet in slide.bullets if not is_repeat(bullet)]
+    columns = [column.model_copy(update={"bullets": [b for b in column.bullets if not is_repeat(b)]})
+               for column in slide.columns]
+    if len(kept) == len(slide.bullets) and columns == slide.columns:
         return slide
-    if slide.kind in ("bullets",) and len(kept) < 2:
-        log(f"    slide {slide.title!r} left out: it only repeated earlier points")
+    too_thin = (slide.kind == "bullets" and len(kept) < 2) or any(len(c.bullets) < 2 for c in columns)
+    if too_thin:
+        log(f"    slide {slide.title!r} left out: it mostly repeated earlier points")
         return None
-    return slide.model_copy(update={"bullets": kept})
+    return slide.model_copy(update={"bullets": kept, "columns": columns})
 
 
 def attempt_slide(llm, context: SectionContext, planned: PlannedSlide, facts: dict[str, Fact],
@@ -511,7 +590,12 @@ def rewrite_slide(llm, deck: Deck, slide: Slide, reasons: list[str], facts: dict
         rewritten, problems = ask_for_slide(llm, prompt, "bullets", facts)
     if rewritten is None:
         return None
-    return rewritten.model_copy(update={"picture": slide.picture} if rewritten.kind == "image" else {})
+    keep = {"section": slide.section, "topic_title": slide.topic_title}   # its place in the deck's plan
+    if slide.topic_title:
+        keep["title"] = slide.title   # the expert's title stays
+    if rewritten.kind == "image":
+        keep["picture"] = slide.picture
+    return rewritten.model_copy(update=keep)
 
 
 def suggest_visual(section: Section, shown: list[Fact], already: list[str], explains: bool = False) -> str:
@@ -662,24 +746,32 @@ def outline_of(slides: list[Slide]) -> str:
 # ---------------------------------------------------------------- the whole deck
 
 
-def write_deck(llm, plan: DeckPlan, facts: dict[str, Fact], sources: dict[str, Source], log=print) -> Deck:
-    """The whole deck: title, agenda, each section's slides (with dividers if there is room), takeaways."""
+def write_deck(llm, plan: DeckPlan, facts: dict[str, Fact], sources: dict[str, Source], log=print,
+               draft: KnowledgeDraft | None = None) -> Deck:
+    """The whole deck: title, agenda, each section's slides (with dividers if there is room), takeaways.
+    With the knowledge draft, each section has the slides the expert planned for it."""
     budget = slide_budget(plan, list(facts.values()))
     dividers = uses_dividers(plan)
     body, content, covered, visuals = [], [], [], []
     for number, (section, (low, high)) in enumerate(zip(plan.sections, budget), start=1):
         background = [fact for fact in facts.values() if fact.question_id == f"background:{number}"]
         explains = any(q.kind == "explain" for q in plan.questions if q.id in section.question_ids)
-        visual = suggest_visual(section, section_facts(section, list(facts.values()), sources), visuals, explains)
+        expert = expert_slides(draft, number)
+        visual = "" if expert else suggest_visual(section, section_facts(section, list(facts.values()), sources),
+                                                  visuals, explains)
         visuals.append(visual)
-        log(f"\n{section.title}: asking for {low}-{high} slide(s)" + (f", starting with a {visual}" if visual else ""))
+        if expert:
+            log(f"\n{section.title}: the expert's {len(expert)} slide(s)")
+        else:
+            log(f"\n{section.title}: asking for {low}-{high} slide(s)" + (f", starting with a {visual}" if visual else ""))
         slides = write_section(llm, plan, section, facts, sources, low, high, log, earlier=content, visual=visual,
-                               background=background)
+                               background=background, expert=expert)
         if not slides:
             continue
-        covered.append((section.title, [slide.title for slide in slides]))
+        slides = [slide.model_copy(update={"section": number}) for slide in slides]
+        covered.append((number, section.title, [slide.title for slide in slides]))
         if dividers:
-            body.append(Slide(kind="section", title=fit_words(section.title, MAX_TITLE_WORDS)))
+            body.append(Slide(kind="section", title=fit_words(section.title, MAX_TITLE_WORDS), section=number))
         body += slides
         content += slides
     if not content:
@@ -691,13 +783,35 @@ def write_deck(llm, plan: DeckPlan, facts: dict[str, Fact], sources: dict[str, S
     slides = [title]
     if len(covered) >= 2:   # an agenda of one item is not an agenda
         slides.append(Slide(kind="agenda", title=AGENDA_TITLE,
-                            bullets=[Bullet(text=name, fact_ids=[], detail=agenda_detail(titles))
-                                     for name, titles in covered]))
+                            bullets=[Bullet(text=name, fact_ids=[], detail=agenda_detail(titles), section=number)
+                                     for number, name, titles in covered]))
     slides += body
     if takeaways:
         slides.append(takeaways)
     return Deck(title=plan.title, subtitle=subtitle, audience=plan.audience,
                 citation_style=plan.citation_style, slides=slides)
+
+
+def refresh_agenda(deck: Deck) -> Deck:
+    """The deck with its agenda and section dividers matching the slides that are left (the
+    fact-check may remove slides): a part with no slides left loses its agenda item and its
+    divider, and each item lists its current slide titles. An agenda of one item is dropped."""
+    titles: dict[int, list[str]] = {}
+    for slide in deck.slides:
+        if slide.section and slide.kind not in ("section", "agenda"):
+            titles.setdefault(slide.section, []).append(slide.title)
+    slides = []
+    for slide in deck.slides:
+        if slide.kind == "section" and slide.section and slide.section not in titles:
+            continue   # a divider for a part that has no slides left
+        if slide.kind == "agenda":
+            items = [item.model_copy(update={"detail": agenda_detail(titles[item.section])})
+                     for item in slide.bullets if not item.section or item.section in titles]
+            if len(items) < 2:
+                continue
+            slide = slide.model_copy(update={"bullets": items})
+        slides.append(slide)
+    return deck.model_copy(update={"slides": slides})
 
 
 def agenda_detail(titles: list[str]) -> str:

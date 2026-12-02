@@ -1,5 +1,5 @@
 """Background points are checked against the passages of the papers the research read."""
-from pptagent.draft import KnowledgeDraft
+from pptagent.draft import DraftPoint, KnowledgeDraft
 from pptagent.paper_check import best_passages, check_against_papers, judge_point, names_in
 from pptagent.plan import DeckPlan
 from pptagent.research import Library
@@ -50,11 +50,11 @@ def test_a_quote_that_is_not_in_the_passage_proves_nothing():
 
 def test_points_are_confirmed_corrected_or_kept():
     library = Library(sources=[DREAMER, PLANET])
-    draft = KnowledgeDraft(points=[[
+    draft = KnowledgeDraft(titles=[["How Dreamer trains"]], papers=[], points=[[DraftPoint(text=text, slide=0) for text in [
         "DreamerV2 introduced the symlog function to transform rewards and returns of different magnitudes.",
         "PlaNet plans in latent space with the cross entropy method over a recurrent state space model.",
         "World models matter for safety research in robotics and embodied agents everywhere.",
-    ]], papers=[])
+    ]]])
     judge = FakeJudge(
         {"verdict": "contradicted", "passage": 1, "correction": "DreamerV3 uses symlog to transform rewards and returns.",
          "quote": "DreamerV3 transforms rewards and returns with the symlog function to handle signals of different magnitudes."},
@@ -66,5 +66,7 @@ def test_points_are_confirmed_corrected_or_kept():
     claims = {fact.claim: fact.source_id for fact in library.facts}
     assert claims["DreamerV3 uses symlog to transform rewards and returns."] == "S1"
     assert claims["PlaNet plans in latent space with the cross entropy method over a recurrent state space model."] == "S2"
-    assert draft.points == [["World models matter for safety research in robotics and embodied agents everywhere."]]
+    texts = [p.text for p in draft.points[0]]
+    assert texts[0] == "DreamerV3 uses symlog to transform rewards and returns."     # corrected, now sourced
+    assert [p.fact_id for p in draft.points[0]] == ["F1", "F2", ""]                  # the last stays background
     assert all(fact.question_id == "Q1" for fact in library.facts)

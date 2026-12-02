@@ -1,8 +1,9 @@
 """
-Step 1b: the knowledge draft. Before any search, the expert model writes what an expert would
-teach in each section, from its own knowledge: how things work, the key methods and who
-introduced them, the history, trade-offs and open problems. This gives the deck its story
-and its technical depth; the research then supplies the evidence (papers, numbers, results).
+Step 1b: the knowledge draft. Before any search, the expert model plans each section's slides
+as an expert would teach them, from its own knowledge: each slide's title and the points it
+teaches (how things work, the key methods, the history, trade-offs and open problems). This
+gives the deck its story, its slide order and its technical depth; the research then supplies
+the evidence (papers, numbers, results), and the writer fills each planned slide.
 
 Model knowledge can be wrong, so:
   - no statistics are allowed in the draft (numbers must come from sources); years and names are fine;
@@ -26,7 +27,8 @@ from .facts import Fact
 from .llm import LLMError
 from .plan import DeckPlan, Section
 
-POINTS_PER_SECTION = 6
+POINTS_PER_SLIDE = "2-4"
+MAX_SLIDE_TITLE_WORDS = 10
 MAX_POINT_WORDS = 22      # the same limit as a point on a slide, so a point fits as it is
 MAX_PAPERS_PER_SECTION = 4
 # the expert thinks before it answers (as in a chat), which makes its points far more specific
@@ -40,9 +42,20 @@ NUMBER = re.compile(r"(?<![A-Za-z\-.\d])\d[\d,.]*")
 YEAR = re.compile(r"^(19|20)\d\d$")
 
 
+class DraftSlide(BaseModel):
+    title: str = Field(description=f"what this slide teaches, at most {MAX_SLIDE_TITLE_WORDS} words")
+    points: list[str] = Field(description="the points this slide teaches, one sentence each")
+
+
 class DraftSection(BaseModel):
-    points: list[str] = Field(description="the section's key points, one sentence each")
+    slides: list[DraftSlide]
     papers: list[str] = Field(default=[], description="exact titles of the key papers behind these points")
+
+
+class DraftPoint(BaseModel):
+    text: str
+    slide: int           # which slide of its section it belongs to (0 = the first)
+    fact_id: str = ""    # "F12" once a source confirmed it (paper check), "B3" as a background point
 
 
 class PointVerdict(BaseModel):
@@ -56,8 +69,9 @@ class PointVerdicts(BaseModel):
 
 
 class KnowledgeDraft(BaseModel):
-    """Per section (in plan order): its checked background points and the papers they name."""
-    points: list[list[str]]
+    """Per section (in plan order): its slide titles and its checked points; and the papers named."""
+    titles: list[list[str]]
+    points: list[list[DraftPoint]]
     papers: list[str]
     dropped: list[str] = []     # points the checker found wrong and could not correct
     corrected: list[str] = []   # "old -> new"
@@ -69,7 +83,12 @@ Deck: "{title}". This section: "{section_title}". Its purpose: {purpose}
 It answers:
 {questions}
 {earlier}
-From your own knowledge, write the {count} most important points this section must teach.
+From your own knowledge, plan this section's {count} slides, in teaching order. For each
+slide give its title (at most {title_words} words, saying what the slide teaches) and the
+{points_per_slide} points it teaches. The first slide delivers exactly what the section title
+and purpose promise, in plain terms (e.g. what the thing is, its parts and how they connect,
+what goes in and what comes out). Later slides go into specific systems, details and
+trade-offs. Each slide teaches one idea; no two slides make the same point.
 {depth_rule}
 Rules:
 - Each point is one clear sentence of at most 22 words and is specific: name the method,
@@ -80,7 +99,7 @@ Rules:
 - Only what you are sure is true. Leave out anything you are unsure of.
 - Do not repeat points from earlier sections.
 - papers: the 1-{max_papers} key papers behind these points, each as its exact title only.
-Answer as JSON: {{"points": ["...", ...], "papers": ["...", ...]}}"""
+Answer as JSON: {{"slides": [{{"title": "...", "points": ["...", ...]}}, ...], "papers": ["...", ...]}}"""
 
 TECHNICAL_RULE = """The audience are specialists: explain how it works inside (architecture, components,
 training objective, algorithm steps), how the named methods differ, the history (who introduced
@@ -126,13 +145,17 @@ def clean_points(points: list[str]) -> list[str]:
     return kept
 
 
-def draft_section(llm, plan: DeckPlan, section: Section, earlier: list[str], log=print) -> DraftSection:
-    """The expert model's points and key papers for one section ("" points if it gave no usable answer)."""
+def draft_section(llm, plan: DeckPlan, section: Section, count: int, earlier: list[str],
+                  log=print) -> DraftSection:
+    """The expert model's slide plan (titles and points) and key papers for one section; no slides
+    if it gave no usable answer. Points that break the rules are left out, and so is a slide
+    left with no points."""
     questions = "\n".join(f"- {q.question}" for q in plan.questions if q.id in section.question_ids)
     said = ("\nEarlier sections already teach:\n" + "\n".join(f"- {p}" for p in earlier) + "\n") if earlier else ""
     prompt = DRAFT_PROMPT.format(
         topic=plan.topic, audience=plan.audience, title=plan.title, section_title=section.title,
-        purpose=section.purpose, questions=questions or "-", earlier=said, count=POINTS_PER_SECTION,
+        purpose=section.purpose, questions=questions or "-", earlier=said, count=count,
+        title_words=MAX_SLIDE_TITLE_WORDS, points_per_slide=POINTS_PER_SLIDE,
         depth_rule=TECHNICAL_RULE if plan.depth == "technical" else GENERAL_RULE,
         max_papers=MAX_PAPERS_PER_SECTION)
     try:
@@ -140,16 +163,22 @@ def draft_section(llm, plan: DeckPlan, section: Section, earlier: list[str], log
                                 timeout=DRAFT_SECONDS)
     except LLMError as e:
         log(f"    no draft for {section.title!r}: {str(e)[:100]}")
-        return DraftSection(points=[])
+        return DraftSection(slides=[])
+    slides = []
+    for slide in answer.slides[:count]:
+        points = clean_points(slide.points)
+        title = " ".join(slide.title.split()[:MAX_SLIDE_TITLE_WORDS])
+        if points and title:
+            slides.append(DraftSlide(title=title, points=points))
     papers = [title.strip() for title in answer.papers if title.strip()][:MAX_PAPERS_PER_SECTION]
-    return DraftSection(points=clean_points(answer.points), papers=papers)
+    return DraftSection(slides=slides, papers=papers)
 
 
-def check_points(llm, topic: str, points: list[str], draft: KnowledgeDraft) -> list[str]:
+def check_points(llm, topic: str, points: list[DraftPoint], draft: KnowledgeDraft) -> list[DraftPoint]:
     """The points the reviewer (the lead model, not the expert that wrote them) accepts: correct and unsure points stay (the slides are checked again),
     wrong points are replaced by the checker's correction, or dropped if it gives none.
     If the checker gives no usable answer, the points stay as they are."""
-    numbered = "\n".join(f"{number}. {point}" for number, point in enumerate(points, start=1))
+    numbered = "\n".join(f"{number}. {point.text}" for number, point in enumerate(points, start=1))
     try:
         verdicts = llm.structured("lead", CHECK_PROMPT.format(topic=topic, points=numbered), PointVerdicts,
                                   think=False, temperature=0, max_tokens=CHECK_TOKENS).verdicts
@@ -163,27 +192,36 @@ def check_points(llm, topic: str, points: list[str], draft: KnowledgeDraft) -> l
             continue
         correction = clean_points([wrong[number]])
         if correction:
-            kept.append(correction[0])
-            draft.corrected.append(f"{point} -> {correction[0]}")
+            draft.corrected.append(f"{point.text} -> {correction[0]}")
+            kept.append(point.model_copy(update={"text": correction[0]}))
         else:
-            draft.dropped.append(point)
+            draft.dropped.append(point.text)
     return kept
 
 
 def write_draft(llm, plan: DeckPlan, log=print) -> KnowledgeDraft:
-    """The checked background points for every section, and the key papers they name."""
-    draft = KnowledgeDraft(points=[], papers=[])
+    """The expert's checked slide plan for every section, and the key papers it names."""
+    from .writer import slide_budget   # imported here: writer.py imports this module
+    counts = [most for _, most in slide_budget(plan, [])]   # the deck's slides shared out over the sections
+    draft = KnowledgeDraft(titles=[], points=[], papers=[])
     earlier: list[str] = []
-    for section in plan.sections:
-        written = draft_section(llm, plan, section, earlier, log)
-        new_points = without_repeats(written.points, earlier)
-        points = check_points(llm, plan.topic, new_points, draft) if new_points else []
+    for section, count in zip(plan.sections, counts):
+        written = draft_section(llm, plan, section, count, earlier, log)
+        points = []
+        for number, slide in enumerate(written.slides):
+            for text in without_repeats(slide.points, earlier + [p.text for p in points]):
+                points.append(DraftPoint(text=text, slide=number))
+        points = check_points(llm, plan.topic, points, draft) if points else []
+        draft.titles.append([slide.title for slide in written.slides])
         draft.points.append(points)
-        earlier += points
+        earlier += [p.text for p in points]
         for title in written.papers:
             if title.lower() not in {p.lower() for p in draft.papers}:
                 draft.papers.append(title)
-        log(f"  {section.title}: {len(points)} points, papers: {'; '.join(written.papers) or '-'}")
+        log(f"  {section.title}: {len(written.slides)} slides, {len(points)} points, "
+            f"papers: {'; '.join(written.papers) or '-'}")
+        for title in draft.titles[-1]:
+            log(f"    - {title}")
     if draft.corrected or draft.dropped:
         log(f"  reviewer: {len(draft.corrected)} point(s) corrected, {len(draft.dropped)} dropped")
     return draft
@@ -206,14 +244,31 @@ def without_repeats(points: list[str], earlier: list[str]) -> list[str]:
 
 
 def background_facts(draft: KnowledgeDraft) -> list[Fact]:
-    """The draft's points as facts with ids B1, B2, ... and no source. Their "quote" is the point
-    itself, so the usual checks still work (a number on a slide citing one would not match)."""
+    """The draft's points that no source confirmed, as facts with ids B1, B2, ... and no source;
+    each point is given its id. Their "quote" is the point itself, so the usual checks still work
+    (a number on a slide citing one would not match)."""
     facts = []
     for section_number, points in enumerate(draft.points, start=1):
         for point in points:
-            facts.append(Fact(id=f"B{len(facts) + 1}", question_id=f"{BACKGROUND}:{section_number}",
-                              source_id="", claim=point, quote=point))
+            if point.fact_id.startswith("F"):
+                continue   # confirmed by a source: it is a sourced fact now
+            point.fact_id = f"B{len(facts) + 1}"
+            facts.append(Fact(id=point.fact_id, question_id=f"{BACKGROUND}:{section_number}",
+                              source_id="", claim=point.text, quote=point.text))
     return facts
+
+
+def expert_slides(draft: KnowledgeDraft | None, section_number: int) -> list[tuple[str, list[str]]]:
+    """The expert's planned slides for one section (1 = the first): (title, ids of its points).
+    A slide whose points were all dropped is left out."""
+    if draft is None or section_number > len(draft.titles):
+        return []
+    planned = []
+    for number, title in enumerate(draft.titles[section_number - 1]):
+        ids = [p.fact_id for p in draft.points[section_number - 1] if p.slide == number and p.fact_id]
+        if ids:
+            planned.append((title, ids))
+    return planned
 
 
 def is_background(fact: Fact) -> bool:
@@ -221,8 +276,20 @@ def is_background(fact: Fact) -> bool:
 
 
 def save_draft(folder: Path, draft: KnowledgeDraft) -> None:
+    background = background_facts(draft)   # gives the points their B ids, so this comes first
+    (folder / "background.json").write_text(json.dumps([f.model_dump() for f in background], indent=2))
     (folder / "draft.json").write_text(draft.model_dump_json(indent=2))
-    (folder / "background.json").write_text(json.dumps([f.model_dump() for f in background_facts(draft)], indent=2))
+
+
+def load_draft(folder: Path) -> KnowledgeDraft | None:
+    """draft.json of a run, or None for runs without one (or with the older format)."""
+    path = folder / "draft.json"
+    if not path.exists():
+        return None
+    try:
+        return KnowledgeDraft.model_validate_json(path.read_text())
+    except ValueError:
+        return None
 
 
 def load_background(folder: Path) -> list[Fact]:

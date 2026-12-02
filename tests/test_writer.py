@@ -235,7 +235,7 @@ def test_every_section_gets_at_least_one_slide():
 
 # ---------------------------------------------------------------- closing
 
-from pptagent.slides import Slide
+from pptagent.slides import Bullet, Slide
 from pptagent.writer import outline_of, write_closing
 
 WRITTEN = [Slide(kind="key_numbers", title="Effect size", numbers=[
@@ -399,3 +399,68 @@ def test_a_planned_diagram_is_not_quietly_replaced_by_points():
     llm = FakeLLM(outline(("diagram", ["F1"])), points("Just points"), diagram)
     slides = write(llm, high=1)
     assert [s.kind for s in slides] == ["diagram"] and "this must be a diagram slide" in llm.prompts[2]
+
+
+# ---------------------------------------------------------------- a section the expert planned
+
+BACKGROUND = {
+    "B1": Fact(id="B1", question_id="background:1", claim="A world model predicts the next latent state.",
+               quote="A world model predicts the next latent state."),
+    "B2": Fact(id="B2", question_id="background:1", claim="It is trained on imagined rollouts.",
+               quote="It is trained on imagined rollouts."),
+}
+
+
+def test_the_expert_plan_sets_order_titles_and_ids():
+    facts = FACTS | BACKGROUND
+    expert = [("What a world model is", ["B1"]), ("How it trains", ["B2"])]
+    # the writer swaps the titles and adds a fact from another section and a made-up id: all ignored
+    llm = FakeLLM({"slides": [{"kind": "bullets", "idea": "x", "fact_ids": ["F2", "F99"]},
+                              {"kind": "bullets", "idea": "y", "fact_ids": ["F2", "F3"]}]},
+                  points("Model title one", "B1"),
+                  {"kind": "bullets", "title": "Model title two", "notes": NOTES, "bullets": [
+                      {"text": text, "fact_ids": ["B2"]}
+                      for text in ("Imagined rollouts replace real steps", "Critic estimates returns",
+                                   "Actor follows value gradients", "Replay buffer stores episodes")]})
+    slides = write_section(llm, PLAN, PLAN.sections[0], facts, SOURCES, 1, 2, log=lambda m: None,
+                           background=list(BACKGROUND.values()), expert=expert)
+    assert [s.title for s in slides] == ["What a world model is", "How it trains"]   # the expert's titles
+    assert "Keep every slide, in this order" in llm.prompts[0]
+    assert "B1: A world model predicts the next latent state." in llm.prompts[0]
+
+
+def test_without_a_layout_answer_the_expert_slides_become_points():
+    from pptagent.writer import SectionContext, plan_expert_section
+    llm = FakeLLM("not json")
+    context = SectionContext(PLAN, PLAN.sections[0], list(BACKGROUND.values()), SOURCES)
+    planned = plan_expert_section(llm, context, [("What it is", ["B1"]), ("How it trains", ["B2"])],
+                                  FACTS | BACKGROUND, log=lambda m: None)
+    assert [(p.kind, p.title, p.fact_ids) for p in planned] == [("bullets", "What it is", ["B1"]),
+                                                                  ("bullets", "How it trains", ["B2"])]
+
+
+def test_agenda_follows_the_slides_left_after_the_fact_check():
+    from pptagent.slides import Deck
+    from pptagent.writer import refresh_agenda
+    agenda = Slide(kind="agenda", title="Agenda", bullets=[
+        Bullet(text="Core idea", fact_ids=[], section=1), Bullet(text="Training", fact_ids=[], section=2),
+        Bullet(text="Open problems", fact_ids=[], section=3)])
+    slides = [Slide(kind="title", title="T"), agenda,
+              Slide(kind="section", title="Core idea", section=1), points_slide("What it is", 1),
+              Slide(kind="section", title="Training", section=2),          # its slide was removed
+              Slide(kind="section", title="Open problems", section=3), points_slide("Drift", 3)]
+    deck = refresh_agenda(Deck(title="T", audience="A", citation_style="APA", slides=slides))
+    assert [s.title for s in deck.slides] == ["T", "Agenda", "Core idea", "What it is", "Open problems", "Drift"]
+    assert [(b.text, b.detail) for b in deck.slides[1].bullets] == [("Core idea", "What it is"),
+                                                                     ("Open problems", "Drift")]
+
+
+def test_expert_topic_titles_are_not_fact_checked():
+    from pptagent.factcheck import claims_on
+    slide = points_slide("How the RSSM trains", 1).model_copy(update={"topic_title": True})
+    assert all(claim.part != "title" for claim in claims_on(slide))
+
+
+def points_slide(title, section):
+    return Slide(kind="bullets", title=title, section=section, bullets=[
+        {"text": "first point", "fact_ids": ["F1"]}, {"text": "second idea", "fact_ids": ["F2"]}])

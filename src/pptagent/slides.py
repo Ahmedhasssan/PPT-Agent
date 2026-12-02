@@ -31,6 +31,10 @@ APPROXIMATELY = re.compile(r"^(approximately|approx\.?|about|around|roughly)\s+"
 # fact ids written into the text ("... renal failure. Fact IDs: F168"), but not "F1 score"
 FACT_ID_IN_TEXT = re.compile(r"\bF\d+\b(?! score)|\bfact ids?\b", re.I)
 
+# background ids after a comma or bracket at the end of a point: "..., B1", "... (B2, B4)."
+# (a comma or bracket is required, so "vitamin B12" stays as it is)
+TRAILING_BACKGROUND_IDS = re.compile(r"\s*[,;(\[]\s*(B\d+(\s*,\s*B\d+)*)\s*[)\]]?\s*\.?\s*$")
+
 # ids in square brackets anywhere in a point: "... GRU rollout [B11]", " [F2, B7]"
 BRACKETED_IDS = re.compile(r"\s*\[\s*([FB]\d+(\s*,\s*[FB]\d+)*)\s*\]")
 
@@ -46,6 +50,7 @@ class Bullet(BaseModel):
     text: str = Field(description=f"one short point, at most {MAX_BULLET_WORDS} words, no citation marks")
     fact_ids: list[str] = Field(description='ids of the facts this point is based on, e.g. ["F3", "F7"]')
     detail: SkipJsonSchema[str] = ""   # a small second line, set by code (the agenda lists what each part covers)
+    section: SkipJsonSchema[int] = 0   # agenda items only: which part of the deck this item is (set by code)
 
     @model_validator(mode="before")
     @classmethod
@@ -59,6 +64,11 @@ class Bullet(BaseModel):
         if bracketed:   # "[B11]" written into the text: move it to fact_ids
             data = {**data, "text": BRACKETED_IDS.sub("", data["text"]).strip(),
                     "fact_ids": without_repeats(list(data.get("fact_ids") or []) + bracketed)}
+        trailing_background = TRAILING_BACKGROUND_IDS.search(data["text"])
+        if trailing_background:
+            data = {**data, "text": data["text"][:trailing_background.start()].rstrip(),
+                    "fact_ids": without_repeats(list(data.get("fact_ids") or [])
+                                                + re.findall(r"B\d+", trailing_background.group(1)))}
         match = TRAILING_FACT_IDS.search(data["text"])
         if not match:
             return data
@@ -238,6 +248,9 @@ class Slide(BaseModel):
     image: ImageRequest | None = Field(default=None, description="image slides only")
     table: Table | None = Field(default=None, description="table slides only")
     picture: SkipJsonSchema[Picture | None] = None   # the photo found for `image`; hidden from the writer model
+    section: SkipJsonSchema[int] = 0         # which part of the deck it belongs to (1 = the first; set by code)
+    topic_title: SkipJsonSchema[bool] = False   # the title names what the slide teaches (the expert's plan),
+                                                # so it is not fact-checked as a claim
     notes: str = Field(default="", description="speaker notes: what to say, 4 to 6 sentences")
 
     @field_validator("title")

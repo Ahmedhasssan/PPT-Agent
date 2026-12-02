@@ -142,30 +142,32 @@ class PaperCheck:
 
 
 def check_against_papers(llm, plan: DeckPlan, draft: KnowledgeDraft, library: Library, log=print) -> PaperCheck:
-    """Compare every background point with the research sources. Supported and corrected points
-    move from the draft into the library as sourced facts (for the section's first question);
-    the rest stay in the draft as background points."""
+    """Compare every point of the draft with the research sources. Supported and corrected points
+    become sourced facts in the library (for the section's first question) and the point takes
+    that fact's id, so its planned slide cites the source; the rest stay background points."""
     result = PaperCheck()
     sources = [source for source in library.sources if source.text]
     for number, (section, points) in enumerate(zip(plan.sections, draft.points)):
         question_id = section.question_ids[0] if section.question_ids else plan.questions[0].id
         kept = []
         for point in points:
-            passages = best_passages(point, sources)
+            passages = best_passages(point.text, sources)
             verdict, passage, quote, correction = ("not_found", None, "", "")
             if passages:
-                verdict, passage, quote, correction = judge_point(llm, plan.topic, point, passages)
+                verdict, passage, quote, correction = judge_point(llm, plan.topic, point.text, passages)
             if verdict == "supported":
-                add_fact(library, passage.source, question_id, point, quote)
+                fact_id = add_fact(library, passage.source, question_id, point.text, quote)
+                kept.append(point.model_copy(update={"fact_id": fact_id}))
                 result.supported += 1
             elif verdict == "contradicted" and correction:
-                add_fact(library, passage.source, question_id, correction, quote)
-                draft.corrected.append(f"{point} -> {correction} (from {passage.source.title[:60]})")
-                log(f"    corrected from a source: {point[:70]} -> {correction[:70]}")
+                fact_id = add_fact(library, passage.source, question_id, correction, quote)
+                draft.corrected.append(f"{point.text} -> {correction} (from {passage.source.title[:60]})")
+                log(f"    corrected from a source: {point.text[:70]} -> {correction[:70]}")
+                kept.append(point.model_copy(update={"text": correction, "fact_id": fact_id}))
                 result.corrected += 1
             elif verdict == "contradicted":
-                draft.dropped.append(point)
-                log(f"    dropped (a source says otherwise): {point[:90]}")
+                draft.dropped.append(point.text)
+                log(f"    dropped (a source says otherwise): {point.text[:90]}")
                 result.dropped += 1
             else:
                 kept.append(point)
@@ -174,7 +176,8 @@ def check_against_papers(llm, plan: DeckPlan, draft: KnowledgeDraft, library: Li
     return result
 
 
-def add_fact(library: Library, source: Source, question_id: str, claim: str, quote: str) -> None:
-    """A checked point as a fact of the source that confirmed it."""
-    library.facts.append(Fact(id=f"F{len(library.facts) + 1}", question_id=question_id, source_id=source.id,
-                              claim=claim, quote=quote))
+def add_fact(library: Library, source: Source, question_id: str, claim: str, quote: str) -> str:
+    """A checked point as a fact of the source that confirmed it; returns the new fact's id."""
+    fact_id = f"F{len(library.facts) + 1}"
+    library.facts.append(Fact(id=fact_id, question_id=question_id, source_id=source.id, claim=claim, quote=quote))
+    return fact_id
