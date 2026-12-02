@@ -130,7 +130,16 @@ For EACH planned slide, in the same order, give:
 - idea: the slide's title, as given;
 - fact_ids: the slide's own expert ids, plus 1-4 source facts (F ids) above that back it up or
   give its numbers. Use each source fact on one slide only.
+{image_rule}
 Answer as JSON: {{"slides": [{{"kind": "...", "idea": "...", "fact_ids": ["B1", "F7"]}}, ...]}}"""
+
+
+IMAGE_RULES = {
+    "general": "If a slide is about a physical thing people can picture (a device, a cable, a cell, a "
+               "building, a machine, a landscape), make it an image slide: a real photo helps a general "
+               "audience see what is discussed.",
+    "technical": "Use an image slide only for a physical thing where a photo adds something.",
+}
 
 
 KIND_RULES = {
@@ -400,7 +409,8 @@ def plan_expert_section(llm, context: SectionContext, expert: list[tuple[str, li
     prompt = EXPERT_OUTLINE_PROMPT.format(
         deck_title=context.plan.title, audience=context.plan.audience, section_title=context.section.title,
         purpose=context.section.purpose, expert_slides="\n".join(lines),
-        facts=fact_lines(sourced, context.sources) or "(none)")
+        facts=fact_lines(sourced, context.sources) or "(none)",
+        image_rule=IMAGE_RULES.get(context.plan.depth, IMAGE_RULES["general"]))
     answer: list[PlannedSlide] = []
     try:
         reply = llm.chat("lead", [{"role": "user", "content": prompt}], schema=SectionOutline.model_json_schema(),

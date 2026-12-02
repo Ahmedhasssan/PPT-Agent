@@ -131,3 +131,11 @@ def test_interrupted_request_is_still_logged(cfg):
         make(cfg, handler).get("https://api.openalex.org/works", purpose="test", api=True)
     entry = audit(cfg)[-1]
     assert "status" not in entry and "seconds" in entry and entry["url"].endswith("/works")
+
+
+def test_wikimedia_gets_the_tool_name_others_do_not():
+    from pptagent.egress import TOOL_HEADERS, headers_for
+    assert headers_for("https://commons.wikimedia.org/w/api.php") == TOOL_HEADERS
+    assert headers_for("https://upload.wikimedia.org/x.jpg") == TOOL_HEADERS
+    assert headers_for("https://www.who.int/x") is None
+    assert "ahmad" not in TOOL_HEADERS["User-Agent"].lower()   # nothing about the user

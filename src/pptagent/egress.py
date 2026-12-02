@@ -63,6 +63,20 @@ def remove_personal_details(params: dict) -> tuple[dict, int]:
     return cleaned, count
 
 
+# Wikimedia asks automated tools to name themselves; a script that looks like a browser is throttled
+# ("429 Too Many Requests" on every photo search). The name says nothing about the user.
+TOOL_HEADERS = {"User-Agent": "PPT-Agent/0.3 (local presentation tool)"}
+TOOL_NAMED_HOSTS = ("wikimedia.org", "wikipedia.org")
+
+
+def headers_for(url: str) -> dict | None:
+    """Extra headers for this address: the tool's own name for Wikimedia, else none."""
+    host = (urlsplit(url).hostname or "").lower()
+    if any(host == name or host.endswith("." + name) for name in TOOL_NAMED_HOSTS):
+        return TOOL_HEADERS
+    return None
+
+
 class Egress:
     def __init__(self, cfg: Config, *, resolver=lookup_addresses, transport: httpx.BaseTransport | None = None):
         """resolver and transport can be replaced in tests, so no real network is used."""
@@ -162,7 +176,7 @@ class Egress:
         """Send the request, following redirects one hop at a time so that each hop is checked."""
         for _ in range(MAX_REDIRECTS + 1):
             self.check(url, api=api)
-            request = self.client.build_request("GET", url, params=params)
+            request = self.client.build_request("GET", url, params=params, headers=headers_for(url))
             response = self.client.send(request, stream=True)
             if not response.is_redirect:
                 return self._read_with_limit(response)

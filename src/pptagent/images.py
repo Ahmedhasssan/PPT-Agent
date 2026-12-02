@@ -22,6 +22,7 @@ import base64
 import html
 import io
 import re
+import time
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -51,6 +52,7 @@ class Candidate:
     width: int
     library: str
 
+WIKIMEDIA_WAIT = 5   # seconds to wait before asking Wikimedia again after "too many requests"
 
 def is_free(licence: str) -> bool:
     """Public domain, CC0, CC BY or CC BY-SA (any version); nothing non-commercial or no-derivatives."""
@@ -66,11 +68,17 @@ def plain_text(markup: str) -> str:
 
 
 def search_wikimedia(egress: Egress, query: str) -> list[Candidate]:
-    response = egress.get("https://commons.wikimedia.org/w/api.php", purpose="search images", api=True, params={
+    params = {
         "action": "query", "format": "json", "generator": "search",
         "gsrsearch": f"{query} filetype:bitmap", "gsrnamespace": 6, "gsrlimit": 12,
         "prop": "imageinfo", "iiprop": "url|size|mime|extmetadata", "iiurlwidth": 1600,
-    })
+    }
+    response = egress.get("https://commons.wikimedia.org/w/api.php", purpose="search images", api=True, params=params)
+    if response.status_code == 429:   # too many requests: wait as asked (briefly) and try once more
+        wait = response.headers.get("retry-after", "")
+        time.sleep(min(int(wait), WIKIMEDIA_WAIT) if wait.isdigit() else WIKIMEDIA_WAIT)
+        response = egress.get("https://commons.wikimedia.org/w/api.php", purpose="search images", api=True,
+                              params=params)
     response.raise_for_status()
     found = []
     for page in (response.json().get("query") or {}).get("pages", {}).values():
