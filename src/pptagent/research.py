@@ -14,7 +14,10 @@ often answers another.
 """
 from __future__ import annotations
 
+import hashlib
+import json
 import re
+import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import date
@@ -40,6 +43,7 @@ LANDMARK_PAPERS = 4        # technical decks: the most-cited papers with a key t
 FULL_TEXTS_PER_SEARCH = 2   # technical decks: papers per search read in full (the rest by their abstract)
 MIN_FACTS = 15             # after a search limit was hit, fewer facts than this: stop instead of a thin deck
 TOO_MANY_REQUESTS = 429    # the HTTP status a service sends when its limit is reached
+OPENALEX_CACHE_DAYS = 7     # OpenAlex answers are reused for a week
 MIN_SEARCH_CREDITS = 100   # OpenAlex credits a deck needs at least (one search costs 10)
 FULL_TEXTS_NAMED = 4       # technical decks: the key papers (landmarks, named ones) read in full
 ENOUGH_NAMED_PAPERS = 3    # found this many of the draft's papers: skip the landmark search
@@ -139,17 +143,34 @@ def search_web(egress: Egress, query: str, recent: bool) -> list[Source]:
     return [source for _, _, source in found]
 
 
+def openalex_works(egress: Egress, params: dict, purpose: str) -> list[dict]:
+    """The results of one OpenAlex search. Each search costs a tenth of the free daily allowance
+    (about 100 searches a day), so answers are kept on disk for OPENALEX_CACHE_DAYS: asking again
+    for the same topic (a retry, a test run) costs nothing."""
+    cache_dir = getattr(egress, "cache_dir", None)
+    key = hashlib.sha256(json.dumps(params, sort_keys=True).encode()).hexdigest()[:24]
+    path = cache_dir / "openalex" / f"{key}.json" if cache_dir else None
+    if path and path.exists() and time.time() - path.stat().st_mtime < OPENALEX_CACHE_DAYS * 86400:
+        return json.loads(path.read_text())
+    response = egress.get("https://api.openalex.org/works", purpose=purpose, api=True, params=params)
+    response.raise_for_status()
+    results = response.json().get("results", [])
+    if path:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(results))
+    return results
+
+
 def search_papers(egress: Egress, query: str) -> list[Source]:
     since = date.today().year - PAPER_YEARS
-    response = egress.get("https://api.openalex.org/works", purpose="search papers", api=True, params={
+    results = openalex_works(egress, {
         "search": query,
         "filter": f"from_publication_date:{since}-01-01,has_abstract:true",
         "per-page": 10,
         "select": "id,doi,title,publication_date,type,authorships,primary_location,biblio,"
                   "abstract_inverted_index,cited_by_count,open_access,best_oa_location",
-    })
-    response.raise_for_status()
-    papers = [from_openalex(work, query) for work in response.json().get("results", [])]
+    }, purpose="search papers")
+    papers = [from_openalex(work, query) for work in results]
     papers = [p for p in papers if p is not None]
     egress.register(p.full_text_url for p in papers)   # links an API returned may be read
     return papers
@@ -163,14 +184,13 @@ def find_landmarks(egress: Egress, key_terms: list[str], how_many: int = LANDMAR
     for term in key_terms[:2]:
         base = term.strip().rstrip("s")
         for form in (base, base + "s"):
-            response = egress.get("https://api.openalex.org/works", purpose="find landmark papers", api=True,
-                                  params={"filter": f'title.search:"{form}",has_abstract:true',
-                                          "sort": "cited_by_count:desc", "per-page": how_many,
-                                          "select": "id,doi,title,publication_date,type,authorships,primary_location,"
-                                                    "biblio,abstract_inverted_index,cited_by_count,open_access,"
-                                                    "best_oa_location"})
-            response.raise_for_status()
-            for work in response.json().get("results", []):
+            results = openalex_works(egress, {"filter": f'title.search:"{form}",has_abstract:true',
+                                              "sort": "cited_by_count:desc", "per-page": how_many,
+                                              "select": "id,doi,title,publication_date,type,authorships,"
+                                                        "primary_location,biblio,abstract_inverted_index,"
+                                                        "cited_by_count,open_access,best_oa_location"},
+                                     purpose="find landmark papers")
+            for work in results:
                 paper = from_openalex(work, f"landmark: {form}")
                 if paper is not None:
                     found.append((work.get("cited_by_count") or 0, paper))
@@ -190,12 +210,11 @@ def find_named_papers(egress: Egress, titles: list[str], log=print) -> list[Sour
     rather than a different paper."""
     papers = []
     for title in titles[:MAX_NAMED_PAPERS]:
-        response = egress.get("https://api.openalex.org/works", purpose="find named paper", api=True, params={
+        results = openalex_works(egress, {
             "search": title, "filter": "has_abstract:true", "per-page": 3,
             "select": "id,doi,title,publication_date,type,authorships,primary_location,biblio,"
-                      "abstract_inverted_index,cited_by_count,open_access,best_oa_location"})
-        response.raise_for_status()
-        for work in response.json().get("results", []):
+                      "abstract_inverted_index,cited_by_count,open_access,best_oa_location"}, purpose="find named paper")
+        for work in results:
             paper = from_openalex(work, f"named: {title}")
             if paper is not None and same_title(paper.title, title):
                 papers.append(paper)

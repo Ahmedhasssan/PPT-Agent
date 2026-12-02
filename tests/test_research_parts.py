@@ -289,3 +289,9 @@ def test_landmark_papers_are_the_most_cited_with_the_term_in_their_title():
     papers = find_landmarks(openalex, ["world models"], how_many=4)
     assert [p.title for p in papers] == ["Dream to Control", "World Models"]      # most cited first, no twins
     assert openalex.asked == ['title.search:"world model",has_abstract:true', 'title.search:"world models",has_abstract:true']
+
+
+def test_et_al_is_not_an_author_name():
+    source = Source(url="https://x.org", authors=["Spathopoulou et al.", "Jane Doe and others", "et al."])
+    assert source.authors == ["Spathopoulou", "Jane Doe"]
+    assert in_text(source, "APA", 0).startswith("(Spathopoulou")

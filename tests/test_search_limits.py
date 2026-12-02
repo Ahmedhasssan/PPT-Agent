@@ -95,3 +95,18 @@ def test_only_one_deck_at_a_time(cfg):
         with open(cfg.paths.output / ".deck.lock", "w") as other:
             with pytest.raises(BlockingIOError):   # a second deck cannot start meanwhile
                 fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+
+def test_openalex_answers_are_reused_from_disk(tmp_path):
+    from pptagent.research import openalex_works
+    calls = []
+
+    class Counting(FakeEgress):
+        cache_dir = tmp_path
+        def get(self, url, **kw):
+            calls.append(url)
+            return super().get(url, **kw)
+    egress = Counting(OPENALEX_OK, SEARX_OK)
+    first = openalex_works(egress, {"search": "world models"}, "test")
+    again = openalex_works(egress, {"search": "world models"}, "test")
+    assert first == again == [{"id": "W1"}] and len(calls) == 1   # the second answer came from disk

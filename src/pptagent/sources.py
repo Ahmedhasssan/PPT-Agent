@@ -10,10 +10,12 @@ Wikipedia and video sites are never cited (they are summaries of other sources).
 """
 from __future__ import annotations
 
+import re
+
 from datetime import date
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 TIER_NAMES = {1: "peer-reviewed / official", 2: "academic / research", 3: "established news", 4: "other web"}
 
@@ -75,6 +77,8 @@ def tier_for(url: str) -> int | None:
     return 4
 
 
+ET_AL = re.compile(r"\s*(,?\s*et\.? al\.?|\s+and others)\s*$", re.I)
+
 class Source(BaseModel):
     id: str = ""            # "S1", "S2", ... given when the source is kept
     url: str
@@ -93,6 +97,18 @@ class Source(BaseModel):
     accessed: str = Field(default_factory=lambda: date.today().isoformat())
     full_text_url: str = ""  # a free full-text copy of a paper (PDF or page), if OpenAlex knows one
     text: str = Field(default="", exclude=True)  # the readable text; kept out of sources.json
+
+    @field_validator("authors")
+    @classmethod
+    def clean_author_names(cls, authors: list[str]) -> list[str]:
+        """Web pages sometimes give one author as "Doe et al." or "Jane Doe and others": keep the
+        person's name only (otherwise "al." would be cited as a surname)."""
+        cleaned = []
+        for name in authors:
+            name = ET_AL.sub("", name).strip(" ,;")
+            if name:
+                cleaned.append(name)
+        return cleaned
 
     @property
     def year(self) -> str:

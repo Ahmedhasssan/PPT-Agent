@@ -69,6 +69,7 @@ class Egress:
         self.settings = cfg.egress
         self.searxng = cfg.search.searxng
         self.audit_path = cfg.paths.logs / "egress.jsonl"
+        self.cache_dir = cfg.paths.cache   # where answers worth keeping are stored (see research.openalex_works)
         self.resolve = resolver
         self.urls_from_results: set[str] = set()
         self.lock = threading.Lock()
