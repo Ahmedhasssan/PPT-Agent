@@ -165,6 +165,14 @@ def draft_section(llm, plan: DeckPlan, section: Section, count: int, earlier: li
     try:
         answer = llm.structured("expert", prompt, DraftSection, think=True, max_tokens=DRAFT_TOKENS,
                                 timeout=DRAFT_SECONDS)
+        if len(answer.slides) < count:   # too few slides leaves the deck short: ask once more
+            log(f"    {section.title!r}: {len(answer.slides)} of {count} slides planned; asking again")
+            retry = (f"{prompt}\n\nPlan exactly {count} slides, each with its own idea and "
+                     f"{POINTS_PER_SLIDE} points. Your last plan had only {len(answer.slides)}.")
+            again = llm.structured("expert", retry, DraftSection, think=True, max_tokens=DRAFT_TOKENS,
+                                   timeout=DRAFT_SECONDS)
+            if len(again.slides) > len(answer.slides):
+                answer = again
     except LLMError as e:
         log(f"    no draft for {section.title!r}: {str(e)[:100]}")
         return DraftSection(slides=[])

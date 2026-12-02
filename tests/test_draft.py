@@ -167,3 +167,27 @@ def test_a_point_that_only_recites_earlier_facts_is_a_repeat():
                                         {"text": "Transformer dynamics", "fact_ids": ["F6"]}]}])
     kept = without_repeated_points(slide, earlier, log=lambda line: None)
     assert [b.text for b in kept.columns[0].bullets] == ["Symlog rewards", "Free bits on the KL loss"]
+
+
+def test_too_few_planned_slides_are_asked_for_again():
+    from pptagent.draft import draft_section
+    from pptagent.plan import DeckPlan
+
+    class Expert:
+        def __init__(self):
+            self.answers = [
+                {"slides": [{"title": "One", "points": ["Tokens become embeddings."]}]},
+                {"slides": [{"title": t, "points": [f"{t} explains a separate idea."]} for t in ("One", "Two", "Three")]}]
+            self.prompts = []
+
+        def structured(self, role, prompt, cls, **kw):
+            self.prompts.append(prompt)
+            return cls.model_validate(self.answers.pop(0))
+
+    plan = DeckPlan.model_construct(topic="LLM training", title="T", audience="engineers", depth="technical",
+                                    questions=[])
+    section = type("S", (), {"title": "Core", "purpose": "p", "question_ids": []})()
+    expert = Expert()
+    written = draft_section(expert, plan, section, 3, [], log=lambda m: None)
+    assert [s.title for s in written.slides] == ["One", "Two", "Three"]
+    assert "Plan exactly 3 slides" in expert.prompts[1]

@@ -51,7 +51,7 @@ MIN_NOTE_WORDS = 50     # speaker notes shorter than this do not explain the sli
 THIN = "thin: "         # marks problems with slides that are kept anyway
 MAX_PICTURES = 4        # photos or illustrations per deck
 MAX_DIAGRAMS = 2        # diagram slides per deck: boxes hold few words, so more makes a deck thin
-MAX_DIAGRAM_BOXES = 5   # a diagram with explaining points underneath: more boxes make all text tiny
+MAX_DIAGRAM_BOXES = 4   # a diagram with explaining points underneath: more boxes make all text tiny
 VISUAL_KINDS = ("key_numbers", "comparison", "chart", "diagram", "image", "table")
 REPAIR_ROUNDS = 2       # the second round only when a slide is wrong, not merely thin
 TAKEAWAYS_TITLE = "Key takeaways"
@@ -150,11 +150,11 @@ hospitalisation, in %), not merely share a unit, each from one fact, copied exac
 for values with a 95% CI (give low and high too).
 Example: {"kind": "chart", "title": "...", "chart": {"type": "column", "unit": "% weight loss",
 "points": [{"label": "Semaglutide", "value": 14.9, "fact_id": "F12"}, ...]}, "notes": "..."}""",
-    "diagram": """A diagram slide: 3-7 short boxes (labels of at most 6 words, an optional detail of at most
+    "diagram": """A diagram slide: 3-4 short boxes (labels of at most 6 words, an optional detail of at most
 12 words) for how something works or a process ("steps"), dated events ("timeline"), a loop
 ("cycle"), or a system's parts ("architecture": each box lists in "feeds" the labels of the boxes
 it sends its output to, e.g. {"label": "Vision encoder", "feeds": ["Language model"]}).
-Boxes that state facts list their fact_ids. Use 3-5 boxes. Also give 2-3 short points (at most
+Boxes that state facts list their fact_ids. Use 3-4 boxes. Also give 2-3 short points (at most
 16 words each) in "bullets" that explain what the diagram shows (why the order or the links
 matter), each citing its ids.
 Example: {"kind": "diagram", "title": "...", "diagram": {"type": "steps", "nodes": [{"label":
@@ -626,6 +626,9 @@ def rewrite_slide(llm, deck: Deck, slide: Slide, reasons: list[str], facts: dict
     rewritten, problems = ask_for_slide(llm, prompt, slide.kind, facts)
     if rewritten is None and slide.kind != "bullets":   # the prompt allows a bullets slide instead
         rewritten, problems = ask_for_slide(llm, prompt, "bullets", facts)
+    if rewritten is None:
+        return None
+    rewritten = without_repeated_points(rewritten, [], log=lambda line: None)   # no point said twice on it
     if rewritten is None:
         return None
     keep = {"section": slide.section, "topic_title": slide.topic_title}   # its place in the deck's plan
