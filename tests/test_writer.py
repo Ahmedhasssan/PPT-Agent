@@ -455,10 +455,19 @@ def test_agenda_follows_the_slides_left_after_the_fact_check():
                                                                      ("Open problems", "Drift")]
 
 
-def test_expert_topic_titles_are_not_fact_checked():
-    from pptagent.factcheck import claims_on
-    slide = points_slide("How the RSSM trains", 1).model_copy(update={"topic_title": True})
-    assert all(claim.part != "title" for claim in claims_on(slide))
+def test_expert_topic_titles_are_only_rewritten_when_false():
+    from pptagent.factcheck import Claim, Finding, apply_fixes
+    slide = points_slide("Why Paris Made Carbon Pricing Mandatory", 1).model_copy(update={"topic_title": True})
+    title = Claim(slide.title, ["F1"], "title")
+    partly = [Finding(3, title, "partly", "a bit broad")]
+    assert apply_fixes(None, slide, partly, FACTS, log=lambda m: None).title == slide.title   # kept
+
+    class Titler:
+        def structured(self, role, prompt, cls, **kw):
+            assert "names what the slide teaches" in prompt
+            return cls(title="How Paris Links to Carbon Pricing")
+    false = [Finding(3, title, "unsupported", "Paris does not mandate carbon pricing")]
+    assert apply_fixes(Titler(), slide, false, FACTS, log=lambda m: None).title == "How Paris Links to Carbon Pricing"
 
 
 def points_slide(title, section):

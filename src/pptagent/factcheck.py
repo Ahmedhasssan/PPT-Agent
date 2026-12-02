@@ -67,8 +67,7 @@ class FactCheck:
 def claims_on(slide: Slide) -> list[Claim]:
     """Every checkable statement on a slide, each with the facts it should rest on."""
     on_slide = fact_ids_on(slide)
-    # a topic title from the expert's plan ("How the RSSM trains") claims nothing; its points are checked
-    claims = [] if slide.topic_title else [Claim(slide.title, on_slide, "title")]
+    claims = [Claim(slide.title, on_slide, "title")]
     for number, bullet in enumerate(slide.bullets):
         claims.append(Claim(bullet.text, bullet.fact_ids, "bullet", number))
     for number, key in enumerate(slide.numbers):
@@ -129,7 +128,8 @@ Evidence marked "(background knowledge)" is not from a source: it is expert know
 the knowledge draft. A claim resting on it is "supported" if it is accurate by established
 knowledge of the field, "partly" if a name, date or detail is wrong, and "unsupported" if it
 is false. Use your own knowledge only for such claims; numbers must always come from a source.
-A title is supported if it fairly sums up what the evidence says. For an order of steps,
+A title is supported if it fairly sums up what the evidence says. A title that only names a
+topic ("How the RSSM trains") is supported unless it states something false. For an order of steps,
 judge whether the evidence supports that order. For each "partly" claim, also write a
 correction: the same claim, rewritten so the evidence fully supports it (keep units exact)."""
 
@@ -282,8 +282,10 @@ def apply_fixes(llm, slide: Slide, findings: list[Finding], facts: dict[str, Fac
         return None
 
     title_finding = next((f for f in findings if f.claim.part == "title"), None)
-    if title_finding:
-        new_title = rewrite_title(llm, fixed, facts)
+    if title_finding and slide.topic_title and title_finding.verdict != "unsupported":
+        title_finding.action = "title kept (the expert's topic title; only a false one is rewritten)"
+    elif title_finding:
+        new_title = rewrite_title(llm, fixed, facts, topic=slide.topic_title)
         if new_title:
             title_finding.action = f"title rewritten: {new_title!r}"
             fixed = fixed.model_copy(update={"title": new_title})
@@ -304,12 +306,21 @@ The slide's points:
 {points}"""
 
 
-def rewrite_title(llm, slide: Slide, facts: dict[str, Fact]) -> str:
+TOPIC_TITLE_PROMPT = """This slide's title states something false. Write a new title of at most {words}
+words that names what the slide teaches, accurately (a topic, e.g. "How carbon taxes set a
+price"), using only this evidence:
+{evidence}
+
+The slide's points:
+{points}"""
+
+
+def rewrite_title(llm, slide: Slide, facts: dict[str, Fact], topic: bool = False) -> str:
     claims = [c for c in claims_on(slide) if c.part != "title"]
     evidence = evidence_for(claims, facts)
     if not evidence:
         return ""
-    prompt = TITLE_PROMPT.format(words=MAX_TITLE_WORDS,
+    prompt = (TOPIC_TITLE_PROMPT if topic else TITLE_PROMPT).format(words=MAX_TITLE_WORDS,
                                  evidence="\n".join(f"- {quote}" for quote in evidence.values()),
                                  points="\n".join(f"- {c.text}" for c in claims))
     try:

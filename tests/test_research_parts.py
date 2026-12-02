@@ -311,3 +311,12 @@ def test_sources_without_people_name_their_publisher():
     assert publisher(Source(url="https://example.org/page")) == "example.org"
     assert in_text(Source(url="https://www.fda.gov/x", published="2025"), "APA", 0) == \
         "(U.S. Food and Drug Administration, 2025)"
+
+
+def test_a_page_title_is_not_a_publisher():
+    from pptagent.citations import publisher
+    page = Source(url="https://www.worldbank.org/en/news/press-release/x",
+                  title="Global Carbon Pricing Revenues Top a Record $100 Billion",
+                  organisation="Global Carbon Pricing Revenues Top a Record $100 Billion")
+    assert publisher(page) == "World Bank"
+    assert publisher(Source(url="https://www.ecb.europa.eu/x")) == "European Central Bank"

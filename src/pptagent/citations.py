@@ -52,6 +52,8 @@ def harvard_name(full: str) -> str:   # "Doe, J.M."
     return f"{family}, {initials(given, spaced=False)}".strip(", ")
 
 
+MAX_PUBLISHER_WORDS = 6   # a longer "organisation" is really a page title
+
 # well-known publishers, by web address, with the name they use for themselves
 KNOWN_PUBLISHERS = {
     "who.int": "World Health Organization", "cdc.gov": "Centers for Disease Control and Prevention",
@@ -61,6 +63,7 @@ KNOWN_PUBLISHERS = {
     "oecd.org": "OECD", "unesco.org": "UNESCO", "worldbank.org": "World Bank", "imf.org": "IMF",
     "iea.org": "International Energy Agency", "energy.gov": "U.S. Department of Energy",
     "nrel.gov": "National Renewable Energy Laboratory", "europa.eu": "European Union",
+    "congress.gov": "Congressional Research Service", "ecb.europa.eu": "European Central Bank",
 }
 
 
@@ -69,9 +72,11 @@ def publisher(source: Source) -> str:
     (with a well-known publisher's own spelling, "Medlineplus" -> "MedlinePlus"); if the page
     gives none, the well-known publisher's name or the web address ("fda.gov"); never "Anon."."""
     host = (urlsplit(source.url).hostname or "").removeprefix("www.")
-    known = next((name for domain, name in KNOWN_PUBLISHERS.items()
-                  if host == domain or host.endswith("." + domain)), "")
+    matches = [domain for domain in KNOWN_PUBLISHERS if host == domain or host.endswith("." + domain)]
+    known = KNOWN_PUBLISHERS[max(matches, key=len)] if matches else ""   # the most specific: ecb.europa.eu, not europa.eu
     given = source.organisation or source.container
+    if given and (len(given.split()) > MAX_PUBLISHER_WORDS or given.strip().lower() == source.title.strip().lower()):
+        given = ""   # a page title read as the site name ("Global Carbon Pricing Revenues Top a Record...")
     if given:
         return known if known and given.lower() == known.lower() else given
     return known or host or "Anon."

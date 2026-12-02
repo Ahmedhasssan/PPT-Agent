@@ -212,3 +212,10 @@ def test_wide_diagrams_go_above_their_points(tmp_path):
     Image.new("RGB", (900, 300)).save(tmp_path / "row.png")     # a row of steps
     Image.new("RGB", (500, 600)).save(tmp_path / "tall.png")    # an architecture drawn top to bottom
     assert is_wide(tmp_path / "row.png") and not is_wide(tmp_path / "tall.png")
+
+
+def test_agenda_details_fit_on_one_line():
+    from pptagent.builder import lines_needed, one_line
+    detail = "Free Allocation, Auctions, and the Market-Stability Reserve · EU ETS Price Shifts Since 2021"
+    short = one_line(detail, 14, 6.0)
+    assert lines_needed(short, 14, 6.0) == 1 and short.startswith("Free Allocation")

@@ -374,15 +374,29 @@ def add_numbered_rows(slide, bullets: list[Bullet], theme: Theme, *, left: float
         frame = add_text(slide, bullet.text, theme, left=text_left, top=y, width=text_width, height=row_height,
                          size=size, color=theme.text, bold=bool(bullet.detail), anchor="middle")
         if bullet.detail:
+            detail_size = max(12, size - 6)
             run = frame.add_paragraph().add_run()
-            run.text = bullet.detail
-            style_run(run, theme, max(12, size - 6), theme.muted)
+            run.text = one_line(bullet.detail, detail_size, text_width)   # a second line would run into the next row
+            style_run(run, theme, detail_size, theme.muted)
         if position < len(bullets) - 1:
             line = slide.shapes.add_shape(MSO_SHAPE.RECTANGLE, Inches(text_left), Inches(y + row_height - 0.01),
                                           Inches(text_width), Inches(0.01))
             line.fill.solid()
             line.fill.fore_color.rgb = RGBColor.from_string(theme.rule)
             line.line.fill.background()
+
+
+def one_line(detail: str, size: float, width: float) -> str:
+    """An agenda detail ("Title one · Title two · Title three") cut to fit one line: whole titles
+    are dropped from the end first; a single title that is still too long is shortened with "…"."""
+    parts = detail.split(" · ")
+    while len(parts) > 1 and lines_needed(" · ".join(parts), size, width) > 1:
+        parts.pop()
+    text = " · ".join(parts)
+    words = text.split()
+    while len(words) > 1 and lines_needed(" ".join(words) + "…", size, width) > 1:
+        words.pop()
+    return text if len(words) == len(text.split()) else " ".join(words) + "…"
 
 
 def add_highlight(slide, bullets: list[Bullet], theme: Theme, *, left: float, top: float, width: float,
@@ -463,6 +477,10 @@ def comparison_slide(slide, spec: Slide, theme: Theme, citations: Citations) -> 
     width = (theme.width - 2 * theme.margin - COLUMN_GAP) / 2
     height = body_height(theme)
     band = 0.65
+    inner_width, inner_height = width - 2 * CARD_PADDING, height - band - 2 * CARD_PADDING
+    # one text size for both columns (each fitted on its own, the shorter column looked shouted)
+    size = min(fitting_text_size([b.text for b in column.bullets], inner_width, inner_height, 24)
+               for column in spec.columns)
     for position, column in enumerate(spec.columns):
         left = theme.margin + position * (width + COLUMN_GAP)
         add_box(slide, theme, left=left, top=BODY_TOP, width=width, height=height, fill=theme.tint)
@@ -471,7 +489,7 @@ def comparison_slide(slide, spec: Slide, theme: Theme, citations: Citations) -> 
         add_text(slide, column.heading, theme, left=left + CARD_PADDING, top=BODY_TOP, width=width - 2 * CARD_PADDING,
                  height=band, size=theme.body_size + 2, color=theme.background, bold=True, anchor="middle")
         add_bullets(slide, column.bullets, theme, left=left + CARD_PADDING, top=BODY_TOP + band + CARD_PADDING,
-                    width=width - 2 * CARD_PADDING, height=height - band - 2 * CARD_PADDING, largest=24,
+                    width=inner_width, height=inner_height, largest=size,
                     centre=False)   # two columns read best when both start at the top
     add_source_line(slide, citations.in_text(fact_ids_on(spec)), theme)
 
@@ -484,7 +502,7 @@ def table_slide(slide, spec: Slide, theme: Theme, citations: Citations) -> None:
     rows, columns = len(table.rows) + 1, len(table.columns)
     width, height = theme.width - 2 * theme.margin, body_height(theme)
     longest = max([len(" ".join(row.cells + [row.label])) for row in table.rows] + [1])
-    size = 20 if rows <= 4 and longest < 60 else 18 if rows <= 5 else 16
+    size = 24 if rows <= 3 and longest < 80 else 20 if rows <= 4 and longest < 60 else 18 if rows <= 5 else 16
     shape = slide.shapes.add_table(rows, columns, Inches(theme.margin), Inches(BODY_TOP), Inches(width),
                                    Inches(min(height, rows * (size / 72) * 3)))
     grid = shape.table

@@ -78,7 +78,7 @@ Number of slides: {slides}
 Today's date: {today}
 
 Write:
-- a clear title;
+- a clear title of at most 10 words (it must fit the title slide);
 - the audience: a short phrase of at most 8 words, with no explanation (use the one given,
   or the most likely one), e.g. "business and HR leaders";
 - the domain: science_engineering, health_social or business_humanities;
