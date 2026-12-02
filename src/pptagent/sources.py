@@ -77,6 +77,18 @@ def tier_for(url: str) -> int | None:
     return 4
 
 
+NAME_PARTICLES = {"van", "von", "de", "der", "den", "da", "di", "du", "la", "le", "bin", "al", "el", "y", "dos", "del"}
+
+
+def looks_like_a_person(name: str) -> bool:
+    """True for "Jane Doe", "J. M. Doe", "Doe, Jane", "Ludwig van Beethoven"; false for the junk web
+    pages give as authors: one word ("Step"), or ordinary lower-case words ("A. L. L. updated")."""
+    words = name.replace(",", " ").split()
+    if len(words) < 2:
+        return False
+    return all(word[0].isupper() or word.lower() in NAME_PARTICLES for word in words)
+
+
 ET_AL = re.compile(r"\s*(,?\s*et\.? al\.?|\s+and others)\s*$", re.I)
 
 class Source(BaseModel):
@@ -105,8 +117,9 @@ class Source(BaseModel):
         person's name only (otherwise "al." would be cited as a surname)."""
         cleaned = []
         for name in authors:
+            surname_only = bool(ET_AL.search(name))   # "Doe et al.": one capitalised surname is fine here
             name = ET_AL.sub("", name).strip(" ,;")
-            if name:
+            if looks_like_a_person(name) or (surname_only and name[:1].isupper() and len(name.split()) == 1):
                 cleaned.append(name)
         return cleaned
 

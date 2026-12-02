@@ -39,6 +39,10 @@ TRAILING_BACKGROUND_IDS = re.compile(r"\s*[,;(\[]\s*(B\d+(\s*,\s*B\d+)*)\s*[)\]]
 WRITTEN_CITATION = re.compile(r"\s*\((?:[A-Z][\w\-]+(?: et al\.)?(?: (?:&|and) [A-Z][\w\-]+)?,? (?:19|20)\d\d[a-z]?"
                               r"(?:; )?)+\)")
 
+# ids cited in words: "per B2", ", per B2 and B3", "see F3", "(from F1)"
+WRITTEN_IDS = re.compile(r"[,;]?\s*\(?\b(?:per|see|from|cf\.?)\s+[FB]\d+(?:\s*(?:,|and)\s*[FB]\d+)*\)?", re.I)
+LEFTOVER_PER = re.compile(r"[,;]?\s*\bper\s*\.?\s*$", re.I)
+
 # ids in square brackets anywhere in a point: "... GRU rollout [B11]", " [F2, B7]"
 BRACKETED_IDS = re.compile(r"\s*\[\s*([FB]\d+(\s*,\s*[FB]\d+)*)\s*\]")
 
@@ -84,9 +88,12 @@ class Bullet(BaseModel):
     @field_validator("text")
     @classmethod
     def without_written_citations(cls, text: str) -> str:
-        """Drop a citation the model wrote into the point ("... budgets (Zainuddin, 2024).");
-        the slide's source line already cites it."""
-        return WRITTEN_CITATION.sub("", text).strip()
+        """Drop a citation the model wrote into the point ("... budgets (Zainuddin, 2024).",
+        "..., per B2 and B3."); the slide's source line already cites it."""
+        text = WRITTEN_CITATION.sub("", text)
+        text = WRITTEN_IDS.sub("", text)
+        text = LEFTOVER_PER.sub(".", text)   # "..., per." left by an id removed earlier
+        return text.strip()
 
     @field_validator("text")
     @classmethod

@@ -203,6 +203,7 @@ WRITING_RULES = """Rules:
 - Cite each point's ids: F ids for what the sources say, B ids for background knowledge.
 - A diagram's boxes and their order must come from the facts or background points; if they
   give no order or steps, do not invent one.
+- {plain_words}
 - Every point carries something specific from its fact: a number, a named example, how or why
   something happens, or a direction of effect. No general statements such as "X is effective"
   or "reached high success".
@@ -216,6 +217,18 @@ WRITING_RULES = """Rules:
 - notes: 4-6 sentences (about 80-120 words) the presenter can say: explain the slide in plain
   words, give the context behind its points, and say why it matters for {audience}. Use only
   these facts and background points."""
+
+
+PLAIN_WORDS = {
+    "general": "This is a general audience: explain every technical term in plain words the first time "
+               "(\"BGP, the protocol networks use to share routes\"), or leave the term out.",
+    "technical": "This is a specialist audience: use the field's precise terms; no need to explain the basics.",
+}
+
+
+def writing_rules(audience: str, topic: str, depth: str) -> str:
+    """The writing rules for this deck's audience, topic and depth."""
+    return WRITING_RULES.format(audience=audience, topic=topic, plain_words=PLAIN_WORDS.get(depth, PLAIN_WORDS["general"]))
 
 
 KIND_PART = {"bullets": "points", "key_numbers": "numbers", "comparison": "two columns", "chart": "chart",
@@ -569,7 +582,7 @@ def slide_prompt(context: SectionContext, planned: PlannedSlide, earlier: list[S
     return SLIDE_PROMPT.format(deck_title=context.plan.title, audience=context.plan.audience,
                                section_title=context.section.title, idea=planned.idea,
                                earlier=already_said(earlier), facts=facts, kind_rule=KIND_RULES[planned.kind],
-                               rules=WRITING_RULES.format(audience=context.plan.audience, topic=context.plan.topic))
+                               rules=writing_rules(context.plan.audience, context.plan.topic, context.plan.depth))
 
 
 def read_json(text: str):
@@ -622,7 +635,7 @@ def rewrite_slide(llm, deck: Deck, slide: Slide, reasons: list[str], facts: dict
         deck_title=deck.title, audience=deck.audience, reasons="\n".join(f"- {reason}" for reason in reasons),
         slide=outline_of([slide]), kind=slide.kind, kind_rule=KIND_RULES[slide.kind],
         facts="\n".join(f'{fact.id}: {fact.claim} (the source: "{fact.quote}")' for fact in cited),
-        rules=WRITING_RULES.format(audience=deck.audience, topic=deck.title))
+        rules=writing_rules(deck.audience, deck.title, "general"))
     rewritten, problems = ask_for_slide(llm, prompt, slide.kind, facts)
     if rewritten is None and slide.kind != "bullets":   # the prompt allows a bullets slide instead
         rewritten, problems = ask_for_slide(llm, prompt, "bullets", facts)

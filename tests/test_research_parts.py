@@ -320,3 +320,8 @@ def test_a_page_title_is_not_a_publisher():
                   organisation="Global Carbon Pricing Revenues Top a Record $100 Billion")
     assert publisher(page) == "World Bank"
     assert publisher(Source(url="https://www.ecb.europa.eu/x")) == "European Central Bank"
+
+
+def test_junk_author_names_are_dropped():
+    source = Source(url="https://x.org", authors=["A. L. L. updated", "Step", "Ludwig van Beethoven", "Doe, Jane"])
+    assert source.authors == ["Ludwig van Beethoven", "Doe, Jane"]

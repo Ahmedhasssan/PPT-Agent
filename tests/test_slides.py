@@ -238,3 +238,10 @@ def test_citations_written_into_a_point_are_removed():
     assert bullet.text == "AI implementation costs squeeze stretched budgets."
     assert Bullet(text="Gains (Doe et al., 2025; Roe & Li 2023) held", fact_ids=["F1"]).text == "Gains held"
     assert Bullet(text="Efficiency rose (to 26.1%) in 2024", fact_ids=["F1"]).text == "Efficiency rose (to 26.1%) in 2024"
+
+
+def test_ids_cited_in_words_are_removed():
+    from pptagent.slides import Bullet
+    assert Bullet(text="Root leads to TLD, per B2 and B3", fact_ids=["B2"]).text == "Root leads to TLD"
+    assert Bullet(text="Each segment fits the path MTU, per.", fact_ids=["F1"]).text == "Each segment fits the path MTU."
+    assert Bullet(text="Rates rose 3 per cent", fact_ids=["F1"]).text == "Rates rose 3 per cent"
