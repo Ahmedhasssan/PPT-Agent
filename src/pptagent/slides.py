@@ -283,7 +283,9 @@ class Slide(BaseModel):
             require_count(kind, "columns", self.columns, 2, 2)
             for column in self.columns:
                 require_count(kind, f"bullets in column {column.heading!r}", column.bullets, 2, 5)
-        if kind in ("bullets", "comparison", "image"):
+        if kind == "diagram":
+            require_count(kind, "points explaining the diagram", self.bullets, 0, 4)
+        if kind in ("bullets", "comparison", "image", "diagram"):
             for bullet in self.bullets + [b for c in self.columns for b in c.bullets]:
                 if not bullet.fact_ids:
                     raise ValueError(f"{kind} slide {self.title!r}: the point {bullet.text!r} cites no fact; "

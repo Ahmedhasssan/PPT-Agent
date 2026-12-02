@@ -464,3 +464,11 @@ def test_expert_topic_titles_are_not_fact_checked():
 def points_slide(title, section):
     return Slide(kind="bullets", title=title, section=section, bullets=[
         {"text": "first point", "fact_ids": ["F1"]}, {"text": "second idea", "fact_ids": ["F2"]}])
+
+
+def test_layouts_vary_and_diagrams_are_few():
+    from pptagent.writer import PlannedSlide, varied_layouts
+    planned = [PlannedSlide(kind=kind, idea=str(n), fact_ids=["B1"]) for n, kind in
+               enumerate(["diagram", "diagram", "table", "diagram", "bullets", "diagram"])]
+    kinds = [p.kind for p in varied_layouts(planned, ["bullets"], log=lambda m: None)]
+    assert kinds == ["diagram", "bullets", "table", "diagram", "bullets", "bullets"]   # max 2 diagrams, none twice in a row

@@ -42,6 +42,8 @@ TITLE_TOP = 0.45      # inches from the top edge to the title box
 TITLE_HEIGHT = 0.9
 RULE_TOP = 1.45       # the short accent line under the title
 BODY_TOP = 1.75       # where the slide's content starts
+DIAGRAM_SHARE = 0.58  # of the content area a diagram takes when it has explaining points
+WIDE_DIAGRAM = 1.8    # a diagram this many times wider than tall goes above its points, not beside them
 BULLET_INDENT = 0.3   # inches between the "•" and the text; wrapped lines line up with the text
 TILE_GAP = 0.4        # inches between big-number tiles
 COLUMN_GAP = 0.6      # inches between the two columns of a comparison
@@ -731,14 +733,35 @@ def chart_slide(slide, spec: Slide, theme: Theme, citations: Citations, image_pa
 
 
 def diagram_slide(slide, spec: Slide, theme: Theme, citations: Citations, image_path: Path) -> None:
-    """Title, the diagram centred in the content area, and the citation line (if boxes cite facts)."""
+    """Title, the diagram, its explaining points (if any), and the citation line.
+    A wide diagram (a row of steps) goes above its points; a tall one goes beside them.
+    Without points, the diagram is centred in the whole content area."""
     add_title(slide, spec.title, theme)
     render_diagram(spec.diagram, theme, image_path)
-    picture = add_picture_fit(slide, image_path, left=theme.margin, top=BODY_TOP,
-                              width=theme.width - 2 * theme.margin, height=body_height(theme), middle=True)
+    left, width, height = theme.margin, theme.width - 2 * theme.margin, body_height(theme)
+    if not spec.bullets:
+        picture = add_picture_fit(slide, image_path, left=left, top=BODY_TOP, width=width, height=height, middle=True)
+    elif is_wide(image_path):
+        diagram_height = height * DIAGRAM_SHARE
+        picture = add_picture_fit(slide, image_path, left=left, top=BODY_TOP, width=width,
+                                  height=diagram_height, middle=True)
+        add_bullets(slide, spec.bullets, theme, left=left, top=BODY_TOP + diagram_height + 0.2, width=width,
+                    height=height - diagram_height - 0.2, largest=20, centre=False)
+    else:
+        diagram_width = width * DIAGRAM_SHARE
+        picture = add_picture_fit(slide, image_path, left=left, top=BODY_TOP, width=diagram_width,
+                                  height=height, middle=True)
+        add_bullets(slide, spec.bullets, theme, left=left + diagram_width + 0.4, top=BODY_TOP,
+                    width=width - diagram_width - 0.4, height=height, largest=20)
     steps = "; ".join(node.label + (f" ({node.detail})" if node.detail else "") for node in spec.diagram.nodes)
     set_alt_text(picture, f"{spec.diagram.type.capitalize()} diagram: {steps}")
     add_source_line(slide, citations.in_text(fact_ids_on(spec)), theme)
+
+
+def is_wide(image_path: Path) -> bool:
+    """True if a drawn diagram is much wider than tall (a row of steps), so it goes above its points."""
+    with Image.open(image_path) as image:
+        return image.width / image.height >= WIDE_DIAGRAM
 
 
 def image_slide(slide, spec: Slide, theme: Theme, citations: Citations, images: Path, edited: Path,

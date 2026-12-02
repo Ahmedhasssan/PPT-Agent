@@ -204,3 +204,11 @@ def test_ai_illustrations_are_labelled_on_the_slide(tmp_path):
     alt = [s._element.xpath("./*[1]/p:cNvPr")[0].get("descr") for s in slides[1].shapes if s.shape_type == 13]
     assert alt == ["AI-generated illustration: Trials reorganised the week"]
     assert [s.shapes.title.text for s in slides] == ["T", "A new working week"]   # nothing cited: no references
+
+
+def test_wide_diagrams_go_above_their_points(tmp_path):
+    from PIL import Image
+    from pptagent.builder import is_wide
+    Image.new("RGB", (900, 300)).save(tmp_path / "row.png")     # a row of steps
+    Image.new("RGB", (500, 600)).save(tmp_path / "tall.png")    # an architecture drawn top to bottom
+    assert is_wide(tmp_path / "row.png") and not is_wide(tmp_path / "tall.png")

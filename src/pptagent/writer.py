@@ -50,6 +50,8 @@ MIN_POINTS = 4          # a bullets slide with fewer points looks thin (an image
 MIN_NOTE_WORDS = 50     # speaker notes shorter than this do not explain the slide
 THIN = "thin: "         # marks problems with slides that are kept anyway
 MAX_PICTURES = 4        # photos or illustrations per deck
+MAX_DIAGRAMS = 2        # diagram slides per deck: boxes hold few words, so more makes a deck thin
+VISUAL_KINDS = ("key_numbers", "comparison", "chart", "diagram", "image", "table")
 REPAIR_ROUNDS = 2       # the second round only when a slide is wrong, not merely thin
 TAKEAWAYS_TITLE = "Key takeaways"
 AGENDA_TITLE = "Agenda"
@@ -119,14 +121,14 @@ Facts from the sources. Each line is: fact id | year | source trust (tier 1 is b
 {facts}
 
 For EACH planned slide, in the same order, give:
-- kind: the layout that shows its idea best: diagram (how parts connect, a process, a
-  timeline or a cycle), table (named systems compared on the same properties), chart or
-  key_numbers (comparable numbers from the facts), comparison (two sides or options), image
-  (a physical thing a camera can show), or bullets (otherwise);
+- kind: most slides teach with bullets (4-6 full points). Choose another layout only when it
+  shows something points cannot: diagram (a real process with ordered steps, or a system's
+  parts and what feeds what), table (2+ named systems compared on the same properties), chart
+  or key_numbers (comparable numbers in the facts), comparison (two sides or options), image
+  (a physical thing a camera can show);
 - idea: the slide's title, as given;
 - fact_ids: the slide's own expert ids, plus 1-4 source facts (F ids) above that back it up or
   give its numbers. Use each source fact on one slide only.
-Make at least half of the slides visual (not bullets) where the facts allow.
 Answer as JSON: {{"slides": [{{"kind": "...", "idea": "...", "fact_ids": ["B1", "F7"]}}, ...]}}"""
 
 
@@ -151,9 +153,11 @@ Example: {"kind": "chart", "title": "...", "chart": {"type": "column", "unit": "
 12 words) for how something works or a process ("steps"), dated events ("timeline"), a loop
 ("cycle"), or a system's parts ("architecture": each box lists in "feeds" the labels of the boxes
 it sends its output to, e.g. {"label": "Vision encoder", "feeds": ["Language model"]}).
-Boxes that state facts list their fact_ids.
+Boxes that state facts list their fact_ids. Also give 2-3 points in "bullets" that explain what
+the diagram shows (why the order or the links matter), each citing its ids.
 Example: {"kind": "diagram", "title": "...", "diagram": {"type": "steps", "nodes": [{"label":
-"Sunlight excites electrons", "detail": "...", "fact_ids": ["F2"]}, ...]}, "notes": "..."}""",
+"Sunlight excites electrons", "detail": "...", "fact_ids": ["F2"]}, ...]}, "bullets": [{"text":
+"...", "fact_ids": ["F2"]}, ...], "notes": "..."}""",
     "table": """A table slide: 2-6 rows, each a named system, method or option, compared on the same
 2-4 properties. "columns" are the headings (the first one names the rows); each row has a label,
 one short value per remaining column (at most 8 words, numbers copied exactly from the facts, "-"
@@ -314,7 +318,7 @@ def write_section(llm, plan: DeckPlan, section: Section, facts: dict[str, Fact],
         return []
     context = SectionContext(plan, section, shown, sources)
     if expert:
-        outline = plan_expert_section(llm, context, expert, facts, log)
+        outline = plan_expert_section(llm, context, expert, facts, log, earlier=earlier)
     else:
         outline = plan_section(llm, context, high, visual, earlier or [], log)
     log(f"    planned: {', '.join(planned.kind for planned in outline)}")
@@ -365,7 +369,7 @@ def plan_section(llm, context: SectionContext, count: int, visual: str, earlier:
 
 
 def plan_expert_section(llm, context: SectionContext, expert: list[tuple[str, list[str]]],
-                        facts: dict[str, Fact], log=print) -> list[PlannedSlide]:
+                        facts: dict[str, Fact], log=print, earlier: list[Slide] | None = None) -> list[PlannedSlide]:
     """The expert's slides, each with a layout and supporting source facts chosen by the writer.
     The expert's order, titles and point ids always stay; only the kind and the extra F ids come
     from the model (a slide falls back to bullets with its own points if the model gives none)."""
@@ -395,7 +399,26 @@ def plan_expert_section(llm, context: SectionContext, expert: list[tuple[str, li
         taken |= set(extra)
         planned.append(PlannedSlide(kind=chosen.kind if chosen else "bullets", idea=title,
                                     fact_ids=[i for i in ids if i in facts] + extra, title=title))
-    return planned
+    return varied_layouts(planned, [slide.kind for slide in earlier or []], log)
+
+
+def varied_layouts(planned: list[PlannedSlide], kinds_before: list[str], log=print) -> list[PlannedSlide]:
+    """Keep the deck dense and varied: a visual layout never follows the same layout, there are
+    at most MAX_DIAGRAMS diagrams and MAX_PICTURES photos in the deck; a slide that breaks a rule
+    becomes a bullets slide (its points and facts stay)."""
+    kinds = list(kinds_before)
+    result = []
+    for slide in planned:
+        kind = slide.kind
+        repeated = kinds and kinds[-1] == kind and kind in VISUAL_KINDS
+        too_many = (kind == "diagram" and kinds.count("diagram") >= MAX_DIAGRAMS) or \
+                   (kind == "image" and kinds.count("image") >= MAX_PICTURES)
+        if repeated or too_many:
+            log(f"    {slide.title or slide.idea!r}: a {kind} slide again, so points instead")
+            slide = slide.model_copy(update={"kind": "bullets"})
+        kinds.append(slide.kind)
+        result.append(slide)
+    return result
 
 
 def checked_outline(outline: list[PlannedSlide], shown: list[Fact], count: int, visual: str) -> list[PlannedSlide]:
@@ -646,6 +669,9 @@ def thin_parts(position: int, slide: Slide) -> list[str]:
     if slide.kind == "image" and len(slide.bullets) < MIN_POINTS - 1:
         thin.append(f"{THIN}slide {position} ({slide.title!r}) has only {len(slide.bullets)} points beside the "
                     f"photo; give {MIN_POINTS - 1}-4")
+    if slide.kind == "diagram" and len(slide.bullets) < 2:
+        thin.append(f"{THIN}slide {position} ({slide.title!r}): add 2-3 points in \"bullets\" that explain "
+                    "what the diagram shows")
     if slide.kind == "comparison" and any(len(column.bullets) < 3 for column in slide.columns):
         thin.append(f"{THIN}slide {position} ({slide.title!r}): give each column 3-5 points")
     if len(slide.notes.split()) < MIN_NOTE_WORDS:
