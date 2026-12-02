@@ -265,8 +265,8 @@ def claim_words(claim: str) -> set[str]:
 def similar(a: set[str], b: set[str]) -> bool:
     """Two claims say nearly the same thing if they share at least half their meaningful words and
     give no different numbers ("95.5% on LIBERO" and "85.5% on LIBERO" are two results, not one)."""
-    numbers_a = {word for word in a if any(c.isdigit() for c in word)}
-    numbers_b = {word for word in b if any(c.isdigit() for c in word)}
+    numbers_a = {word for word in a if word[0].isdigit()}   # "95.5%", "2024"; not names like "sglt2"
+    numbers_b = {word for word in b if word[0].isdigit()}
     if numbers_a and numbers_b and numbers_a != numbers_b:
         return False
     return bool(a and b) and len(a & b) / min(len(a), len(b)) >= SAME_FINDING
@@ -847,6 +847,17 @@ def write_deck(llm, plan: DeckPlan, facts: dict[str, Fact], sources: dict[str, S
         slides.append(takeaways)
     return Deck(title=plan.title, subtitle=subtitle, audience=plan.audience,
                 citation_style=plan.citation_style, slides=slides)
+
+
+def without_repeats_on_slides(deck: Deck) -> Deck:
+    """The deck with no point said twice on the same slide (a slide that would be left too thin
+    keeps its points as they are)."""
+    slides = []
+    for slide in deck.slides:
+        if slide.kind in ("bullets", "comparison", "image", "diagram", "key_numbers"):
+            slide = without_repeated_points(slide, [], log=lambda line: None) or slide
+        slides.append(slide)
+    return deck.model_copy(update={"slides": slides})
 
 
 def refresh_agenda(deck: Deck) -> Deck:

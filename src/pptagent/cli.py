@@ -42,7 +42,8 @@ from .slides import check_citations
 from .factcheck import fact_check
 from .images import find_images
 from .review import visual_review, write_report
-from .writer import load_deck, load_research, refresh_agenda, rewrite_slide, save_deck, write_deck
+from .writer import (load_deck, load_research, refresh_agenda, rewrite_slide, save_deck, without_repeats_on_slides,
+                     write_deck)
 
 # What each role needs its model to support
 REQUIRED = {
@@ -346,6 +347,7 @@ def write_and_build(cfg, llm, folder: Path, rewrite: bool = False, review: bool 
         checked = fact_check(llm, deck, facts,
                              rewrite=lambda slide, reasons: rewrite_slide(llm, deck, slide, reasons, facts))
         deck, fact_findings, claims_checked = checked.deck, checked.findings, checked.claims
+        deck = without_repeats_on_slides(deck)   # the check's corrections can make two points say the same
         deck = refresh_agenda(deck)   # a part whose slides were all removed leaves the agenda too
         print(f"  {len(fact_findings)} claim(s) flagged; details in review.md")
         save_deck(deck, folder)

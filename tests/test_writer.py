@@ -506,3 +506,14 @@ def test_rewritten_topic_titles_use_title_case():
     assert title_case("Carbon pricing: from nonbinding pledges to hard price signals") == \
         "Carbon Pricing: From Nonbinding Pledges to Hard Price Signals"
     assert title_case("how DreamerV3 uses symlog for CO2 data") == "How DreamerV3 Uses Symlog for CO2 Data"
+
+
+def test_points_said_twice_on_one_slide_are_cleaned_after_the_check():
+    from pptagent.slides import Deck
+    from pptagent.writer import without_repeats_on_slides
+    slide = Slide(kind="bullets", title="Renal dosing", bullets=[
+        {"text": "SGLT2 inhibitors stop below eGFR cut-offs; most GLP-1 RAs need no renal dose adjustment", "fact_ids": ["F1"]},
+        {"text": "Most GLP-1 RAs require no renal dose adjustment regardless of kidney function", "fact_ids": ["F2"]},
+        {"text": "Tirzepatide dosing does not change in hepatic impairment", "fact_ids": ["F3"]}])
+    deck = Deck(title="T", audience="A", citation_style="APA", slides=[Slide(kind="title", title="T"), slide])
+    assert len(without_repeats_on_slides(deck).slides[1].bullets) == 2

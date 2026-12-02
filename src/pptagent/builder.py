@@ -42,6 +42,7 @@ TITLE_TOP = 0.45      # inches from the top edge to the title box
 TITLE_HEIGHT = 0.9
 RULE_TOP = 1.45       # the short accent line under the title
 BODY_TOP = 1.75       # where the slide's content starts
+BOLD_WIDTH = 0.85     # share of a box's width bold text can be fitted to
 DIAGRAM_SHARE = 0.58  # of the content area a diagram takes when it has explaining points
 WIDE_DIAGRAM = 1.8    # a diagram this many times wider than tall goes above its points, not beside them
 BULLET_INDENT = 0.3   # inches between the "•" and the text; wrapped lines line up with the text
@@ -405,7 +406,8 @@ def add_highlight(slide, bullets: list[Bullet], theme: Theme, *, left: float, to
     panel_width = width * HIGHLIGHT_SHARE
     add_box(slide, theme, left=left, top=top, width=panel_width, height=height, fill=theme.accent)
     inner = panel_width - 2 * CARD_PADDING
-    size = fitting_text_size([bullets[0].text], inner, height - 2 * CARD_PADDING, 30, smallest=18)
+    # bold text runs about 15% wider than the plain text the estimate assumes, so fit it narrower
+    size = fitting_text_size([bullets[0].text], inner * BOLD_WIDTH, height - 2 * CARD_PADDING, 30, smallest=14)
     add_text(slide, bullets[0].text, theme, left=left + CARD_PADDING, top=top + CARD_PADDING, width=inner,
              height=height - 2 * CARD_PADDING, size=size, color=theme.background, bold=True, anchor="middle")
     rest_left = left + panel_width + 0.5
