@@ -30,6 +30,7 @@ CACHE_VERSION = 2     # raise when the cached fields change, so old entries are 
 MONTHS = {m: i for i, m in enumerate(["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct",
                                       "nov", "dec"], start=1)}
 
+ARXIV_ID = re.compile(r"arxiv\.org/(?:abs|pdf|html)/(\d{4}\.\d{4,5})", re.I)
 
 def read_web_source(egress: Egress, source: Source, cache_dir: Path) -> Source | None:
     """source with its text and details filled in, or None if it has no usable text."""
@@ -44,7 +45,12 @@ def read_web_source(egress: Egress, source: Source, cache_dir: Path) -> Source |
 
     if len(cached["text"]) < MIN_TEXT:
         return None
-    if cached["doi"] and not cached["authors"]:
+    arxiv = arxiv_doi(source.url)
+    if arxiv and not cached["doi"]:
+        # an arXiv page: its authors are read badly from the page (affiliations, "arxiv.org"),
+        # so they come from OpenAlex instead, by the paper's arXiv DOI (a cheap lookup)
+        cached = fill_from_openalex(egress, {**cached, "doi": arxiv, "authors": []})
+    elif cached["doi"] and not cached["authors"]:
         cached = fill_from_openalex(egress, cached)
 
     is_article = bool(cached["journal"] or cached["doi"])
@@ -158,6 +164,12 @@ def strip_site_name(title: str, site: str) -> str:
             if tail.lower() in site.lower() or site.lower() in tail.lower():
                 return head.strip()
     return title
+
+
+def arxiv_doi(url: str) -> str:
+    """"https://arxiv.org/html/2509.18428v1" -> "10.48550/arXiv.2509.18428"; "" for other pages."""
+    found = ARXIV_ID.search(url)
+    return f"10.48550/arXiv.{found.group(1)}" if found else ""
 
 
 def fill_from_openalex(egress: Egress, details: dict) -> dict:

@@ -144,8 +144,8 @@ side effects on semaglutide", "fact_id": "F99"}, ...], "notes": "..."}""",
 option B), each with a heading of at most 5 words and 3-5 cited points.
 Example: {"kind": "comparison", "title": "...", "columns": [{"heading": "Benefits", "bullets":
 [{"text": "...", "fact_ids": ["F4"]}, ...]}, {"heading": "Risks", "bullets": [...]}], "notes": "..."}""",
-    "chart": """A chart slide: 3-8 values in the SAME unit that are worth comparing, each from one fact,
-copied exactly. type "column" or "bar" to compare items, "line" for change over years, "range"
+    "chart": """A chart slide: 3-8 values that measure the SAME thing (e.g. all are protection against
+hospitalisation, in %), not merely share a unit, each from one fact, copied exactly. type "column" or "bar" to compare items, "line" for change over years, "range"
 for values with a 95% CI (give low and high too).
 Example: {"kind": "chart", "title": "...", "chart": {"type": "column", "unit": "% weight loss",
 "points": [{"label": "Semaglutide", "value": 14.9, "fact_id": "F12"}, ...]}, "notes": "..."}""",
@@ -160,8 +160,9 @@ Example: {"kind": "diagram", "title": "...", "diagram": {"type": "steps", "nodes
 "...", "fact_ids": ["F2"]}, ...], "notes": "..."}""",
     "table": """A table slide: 2-6 rows, each a named system, method or option, compared on the same
 2-4 properties. "columns" are the headings (the first one names the rows); each row has a label,
-one short value per remaining column (at most 8 words, numbers copied exactly from the facts, "-"
-if the facts do not give it), and the ids of the facts its values come from.
+one short value per remaining column (at most 8 words, numbers copied exactly from the facts),
+and the ids of the facts its values come from. Fill every cell: leave out a row (or a column)
+the facts cannot fill, rather than writing "-".
 Example: {"kind": "table", "title": "...", "table": {"columns": ["Model", "Parameters", "Action output",
 "LIBERO success"], "rows": [{"label": "OpenVLA", "cells": ["7B", "discrete action tokens", "76.5%"],
 "fact_ids": ["F3", "F9"]}, ...]}, "notes": "..."}""",
@@ -486,7 +487,7 @@ def said_on(slides: list[Slide]) -> list[set[str]]:
 def without_repeated_points(slide: Slide, earlier: list[Slide], log=print) -> Slide | None:
     """The slide without points that say what an earlier point already said; None if a points
     slide is left with fewer than 2 points (then it adds nothing new)."""
-    if not slide.bullets and not slide.columns:
+    if not slide.bullets and not slide.columns and not slide.numbers:
         return slide
     known = said_on(earlier)
     used_before = {fact_id for other in earlier for fact_id in fact_ids_on(other)}
@@ -504,6 +505,16 @@ def without_repeated_points(slide: Slide, earlier: list[Slide], log=print) -> Sl
         return False
 
     kept = [bullet for bullet in slide.bullets if not is_repeat(bullet)]
+    shown_numbers = {key.fact_id for other in earlier for key in other.numbers} | \
+                    {(key.value, key.label.lower()) for other in earlier for key in other.numbers}
+    numbers = [key for key in slide.numbers
+               if key.fact_id not in shown_numbers and (key.value, key.label.lower()) not in shown_numbers]
+    if slide.kind == "key_numbers" and len(numbers) < len(slide.numbers):
+        log(f"    dropped {len(slide.numbers) - len(numbers)} number(s) already shown on an earlier slide")
+        if len(numbers) < 2:
+            log(f"    slide {slide.title!r} left out: its numbers were already shown")
+            return None
+        slide = slide.model_copy(update={"numbers": numbers})
     columns = [column.model_copy(update={"bullets": [b for b in column.bullets if not is_repeat(b)]})
                for column in slide.columns]
     if len(kept) == len(slide.bullets) and columns == slide.columns:
@@ -661,6 +672,11 @@ def rescue_kind(item: dict) -> dict:
     return item
 
 
+def is_empty(cell: str) -> bool:
+    """A table cell with nothing in it: "", "-", "–", "n/a", "N/A", "unknown"."""
+    return cell.strip().lower() in ("", "-", "–", "—", "n/a", "na", "unknown", "not reported")
+
+
 def thin_parts(position: int, slide: Slide) -> list[str]:
     """What makes a correct slide too thin: few points, or notes too short to explain it."""
     thin = []
@@ -669,6 +685,11 @@ def thin_parts(position: int, slide: Slide) -> list[str]:
     if slide.kind == "image" and len(slide.bullets) < MIN_POINTS - 1:
         thin.append(f"{THIN}slide {position} ({slide.title!r}) has only {len(slide.bullets)} points beside the "
                     f"photo; give {MIN_POINTS - 1}-4")
+    empty_cells = [row.label for row in slide.table.rows if any(is_empty(cell) for cell in row.cells)] \
+        if slide.table else []
+    if empty_cells:
+        thin.append(f"{THIN}slide {position} ({slide.title!r}): rows {', '.join(empty_cells)} have empty cells; fill "
+                    "every cell from the facts, or leave out the row or column they cannot fill")
     if slide.kind == "diagram" and len(slide.bullets) < 2:
         thin.append(f"{THIN}slide {position} ({slide.title!r}): add 2-3 points in \"bullets\" that explain "
                     "what the diagram shows")

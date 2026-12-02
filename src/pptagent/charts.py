@@ -41,6 +41,7 @@ def add_native_chart(slide, chart: Chart, theme: Theme, *, left: float, top: flo
                                    Inches(width), Inches(height), data)
     plot = frame.chart
     plot.has_legend = False                       # one series: the slide title says what it shows
+    plot.has_title = False                        # else PowerPoint adds the series name ("%") as a title
     plot.font.name = theme.body_font
     plot.font.size = Pt(theme.label_size)
     plot.font.color.rgb = RGBColor.from_string(theme.muted)
@@ -60,7 +61,7 @@ def add_native_chart(slide, chart: Chart, theme: Theme, *, left: float, top: flo
     plot.plots[0].has_data_labels = True
     labels = plot.plots[0].data_labels           # the value at each bar tip or point
     labels.show_value = True
-    labels.number_format = "#,##0.###"
+    labels.number_format = label_format([point.value for point in chart.points])
     labels.number_format_is_linked = False
     labels.font.size = Pt(theme.label_size)
     labels.font.color.rgb = RGBColor.from_string(theme.text)
@@ -79,6 +80,13 @@ def add_native_chart(slide, chart: Chart, theme: Theme, *, left: float, top: flo
     if chart.type == "bar":
         plot.category_axis.reverse_order = True   # first item at the top, as it was written
     return frame
+
+
+def label_format(values: list[float]) -> str:
+    """The number format for the value labels: as many decimals as the most precise value, and
+    none for whole numbers ("#,##0.###" showed 13 as "13.")."""
+    places = max(len(number_text(value).partition(".")[2]) for value in values)
+    return "#,##0" + ("." + "0" * places if places else "")
 
 
 def nice_axis(largest: float) -> tuple[float, float]:

@@ -295,3 +295,19 @@ def test_et_al_is_not_an_author_name():
     source = Source(url="https://x.org", authors=["Spathopoulou et al.", "Jane Doe and others", "et al."])
     assert source.authors == ["Spathopoulou", "Jane Doe"]
     assert in_text(source, "APA", 0).startswith("(Spathopoulou")
+
+
+def test_arxiv_pages_get_their_doi():
+    from pptagent.reading import arxiv_doi
+    assert arxiv_doi("https://arxiv.org/html/2509.18428v1") == "10.48550/arXiv.2509.18428"
+    assert arxiv_doi("https://arxiv.org/abs/2301.04104") == "10.48550/arXiv.2301.04104"
+    assert arxiv_doi("https://www.nature.com/articles/x") == ""
+
+
+def test_sources_without_people_name_their_publisher():
+    from pptagent.citations import publisher
+    assert publisher(Source(url="https://www.fda.gov/media/185127/download")) == "U.S. Food and Drug Administration"
+    assert publisher(Source(url="https://medlineplus.gov/genetics/x", organisation="Medlineplus")) == "MedlinePlus"
+    assert publisher(Source(url="https://example.org/page")) == "example.org"
+    assert in_text(Source(url="https://www.fda.gov/x", published="2025"), "APA", 0) == \
+        "(U.S. Food and Drug Administration, 2025)"

@@ -106,7 +106,9 @@ training objective, algorithm steps), how the named methods differ, the history 
 what, and when), trade-offs, failure modes and open problems."""
 
 GENERAL_RULE = """Explain in plain words what it is, how it works, where it came from, why it matters and
-what its limits are. Name the key systems or people where it helps."""
+what its limits are; then go one level deeper than a news article would: how it works step by
+step, what the main options are and how they differ, and what experts still debate. Name the
+key systems, methods or organisations where it helps; explain any technical term the first time."""
 
 CHECK_PROMPT = """You are an expert reviewer. Check each statement about "{topic}" for accuracy, using
 your knowledge of the field: names, dates, who introduced what, and how the methods work.

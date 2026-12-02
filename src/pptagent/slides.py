@@ -35,6 +35,10 @@ FACT_ID_IN_TEXT = re.compile(r"\bF\d+\b(?! score)|\bfact ids?\b", re.I)
 # (a comma or bracket is required, so "vitamin B12" stays as it is)
 TRAILING_BACKGROUND_IDS = re.compile(r"\s*[,;(\[]\s*(B\d+(\s*,\s*B\d+)*)\s*[)\]]?\s*\.?\s*$")
 
+# a citation written into a point: " (Zainuddin, 2024)", " (Doe et al., 2025)", " (Doe & Roe 2023)"
+WRITTEN_CITATION = re.compile(r"\s*\((?:[A-Z][\w\-]+(?: et al\.)?(?: (?:&|and) [A-Z][\w\-]+)?,? (?:19|20)\d\d[a-z]?"
+                              r"(?:; )?)+\)")
+
 # ids in square brackets anywhere in a point: "... GRU rollout [B11]", " [F2, B7]"
 BRACKETED_IDS = re.compile(r"\s*\[\s*([FB]\d+(\s*,\s*[FB]\d+)*)\s*\]")
 
@@ -76,6 +80,13 @@ class Bullet(BaseModel):
         return {**data,
                 "text": data["text"][:match.start()].rstrip(),
                 "fact_ids": without_repeats(list(data.get("fact_ids") or []) + [i.upper() for i in moved])}
+
+    @field_validator("text")
+    @classmethod
+    def without_written_citations(cls, text: str) -> str:
+        """Drop a citation the model wrote into the point ("... budgets (Zainuddin, 2024).");
+        the slide's source line already cites it."""
+        return WRITTEN_CITATION.sub("", text).strip()
 
     @field_validator("text")
     @classmethod

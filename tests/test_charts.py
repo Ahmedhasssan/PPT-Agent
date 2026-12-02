@@ -71,3 +71,10 @@ def test_columns_with_long_labels_become_horizontal_bars():
                                                     {"label": "Short", "value": 70, "fact_id": "F1"}])
     drawn = add_native_chart(slide, chart, NEUTRAL, left=0, top=0, width=10, height=5).chart
     assert drawn.chart_type == XL_CHART_TYPE.BAR_CLUSTERED
+
+
+def test_value_labels_have_no_stray_decimal_point():
+    from pptagent.charts import label_format
+    assert label_format([13, 66, 69.5]) == "#,##0.0"
+    assert label_format([13, 66]) == "#,##0"
+    assert label_format([0.72, 1.5]) == "#,##0.00"

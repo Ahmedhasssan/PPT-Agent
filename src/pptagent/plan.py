@@ -87,12 +87,16 @@ Write:
   mention, in their usual singular form, e.g. "world model" for world models in AI, "heat pump",
   "GLP-1". Pick terms that a page about something else would not use;
 - {slides_rule};
-- 4 to 6 sections that tell a logical story: start from what the audience must understand
-  first (what it is, how it works), then the evidence, then what it means for them. For a
-  technical deck, follow how an expert would teach the field, e.g. the core idea; its history
-  (the key systems in order); how the main methods work inside; competing approaches;
-  applications; open problems. Give sections specific titles, not generic ones such as
-  "Foundations" or "Evidence";
+- 4 to 6 sections that tell a logical story and cover, for ANY audience, three levels:
+  1. the basics: what it is, why it matters, the key terms, how it works at a glance;
+  2. the key information: the main facts, evidence, numbers and real examples;
+  3. depth: how it works in detail, how the approaches differ, trade-offs, limits and open
+     questions.
+  Pitch each level to the audience: a general audience gets depth in plain words; specialists
+  get the basics briefly (one section at most) and much more depth. For a technical deck,
+  follow how an expert would teach the field, e.g. the core idea; its history (the key systems
+  in order); how the main methods work inside; competing approaches; applications; open
+  problems. Give sections specific titles, not generic ones such as "Foundations" or "Evidence";
 - research questions (ids Q1, Q2, ...): 2 or 3 for EVERY section, {questions} in total. Each asks
   one thing, in plain searchable words, and has a kind:
   - "explain": what something is, how it works, why it happens or matters, how two things

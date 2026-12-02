@@ -472,3 +472,14 @@ def test_layouts_vary_and_diagrams_are_few():
                enumerate(["diagram", "diagram", "table", "diagram", "bullets", "diagram"])]
     kinds = [p.kind for p in varied_layouts(planned, ["bullets"], log=lambda m: None)]
     assert kinds == ["diagram", "bullets", "table", "diagram", "bullets", "bullets"]   # max 2 diagrams, none twice in a row
+
+
+def test_a_number_already_shown_is_not_shown_again():
+    from pptagent.writer import without_repeated_points
+    first = Slide(kind="key_numbers", title="Real-world protection", numbers=[
+        {"value": "48.3%", "label": "hospitalisation protection, adults 65+", "fact_id": "F2"},
+        {"value": "45.9%", "label": "hospitalisation protection, adults 75+", "fact_id": "F1"}])
+    again = Slide(kind="key_numbers", title="Reviews", numbers=[
+        {"value": "59.3%", "label": "hospitalisation protection, adults 65+", "fact_id": "F3"},
+        {"value": "48.3%", "label": "hospitalisation protection, adults 65+", "fact_id": "F2"}])
+    assert without_repeated_points(again, [first], log=lambda m: None) is None   # only one new number left

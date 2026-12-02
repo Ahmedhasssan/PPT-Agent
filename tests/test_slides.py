@@ -230,3 +230,11 @@ def test_image_slides_need_a_request_and_cited_points():
 def test_number_words_count_as_numbers():
     assert numbers_match("17", "Seventeen states include anti-obesity medications")
     assert numbers_match("9", "nine states") and not numbers_match("8", "nine states")
+
+
+def test_citations_written_into_a_point_are_removed():
+    from pptagent.slides import Bullet
+    bullet = Bullet(text="AI implementation costs squeeze stretched budgets (Zainuddin, 2024).", fact_ids=["F1"])
+    assert bullet.text == "AI implementation costs squeeze stretched budgets."
+    assert Bullet(text="Gains (Doe et al., 2025; Roe & Li 2023) held", fact_ids=["F1"]).text == "Gains held"
+    assert Bullet(text="Efficiency rose (to 26.1%) in 2024", fact_ids=["F1"]).text == "Efficiency rose (to 26.1%) in 2024"

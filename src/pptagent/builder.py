@@ -334,7 +334,10 @@ def add_cards(slide, bullets: list[Bullet], theme: Theme, *, left: float, top: f
     size = min(fitting_text_size([b.text], inner_width, inner_height, 24) for b in bullets)
     for position, bullet in enumerate(bullets):
         row, column = divmod(position, columns)
-        x = left + column * (card_width + CARD_GAP)
+        # a last row that is not full (5 cards in a 3 x 2 grid) is centred, so no gap is left at the end
+        in_this_row = min(columns, len(bullets) - row * columns)
+        row_start = left + (columns - in_this_row) * (card_width + CARD_GAP) / 2
+        x = row_start + column * (card_width + CARD_GAP)
         y = top + row * (card_height + CARD_GAP)
         add_box(slide, theme, left=x, top=y, width=card_width, height=card_height, fill=theme.tint)
         add_rule(slide, theme, top=y + CARD_PADDING, width=0.6, left=x + CARD_PADDING)

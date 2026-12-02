@@ -74,3 +74,14 @@ def test_each_table_row_is_checked_and_an_unsupported_row_is_removed():
     deck = Deck(title="T", audience="A", citation_style="IEEE", slides=[Slide(kind="title", title="T"), three])
     result = fact_check(Checker(), deck, FACTS, log=lambda m: None)
     assert [row.label for row in result.deck.slides[1].table.rows] == ["OpenVLA", "Copy"]
+
+
+def test_empty_table_cells_ask_for_another_try():
+    from pptagent.slides import Slide
+    from pptagent.writer import thin_parts
+    slide = Slide(kind="table", title="Families", notes=" ".join(["word"] * 60), table={
+        "columns": ["System", "Dynamics", "Planning"],
+        "rows": [{"label": "MuZero", "cells": ["-", "MCTS at inference"], "fact_ids": ["F1"]},
+                 {"label": "DreamerV3", "cells": ["RSSM", "imagined rollouts"], "fact_ids": ["F2"]}]})
+    problems = thin_parts(1, slide)
+    assert any("MuZero" in p and "empty cells" in p for p in problems)

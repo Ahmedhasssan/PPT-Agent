@@ -10,6 +10,8 @@ first + "et al."). A source without named people uses its organisation as the au
 """
 from __future__ import annotations
 
+from urllib.parse import urlsplit
+
 from datetime import date
 
 from .sources import Source
@@ -50,6 +52,31 @@ def harvard_name(full: str) -> str:   # "Doe, J.M."
     return f"{family}, {initials(given, spaced=False)}".strip(", ")
 
 
+# well-known publishers, by web address, with the name they use for themselves
+KNOWN_PUBLISHERS = {
+    "who.int": "World Health Organization", "cdc.gov": "Centers for Disease Control and Prevention",
+    "fda.gov": "U.S. Food and Drug Administration", "nih.gov": "National Institutes of Health",
+    "medlineplus.gov": "MedlinePlus", "genome.gov": "National Human Genome Research Institute",
+    "ema.europa.eu": "European Medicines Agency", "nhs.uk": "NHS", "gov.uk": "GOV.UK",
+    "oecd.org": "OECD", "unesco.org": "UNESCO", "worldbank.org": "World Bank", "imf.org": "IMF",
+    "iea.org": "International Energy Agency", "energy.gov": "U.S. Department of Energy",
+    "nrel.gov": "National Renewable Energy Laboratory", "europa.eu": "European Union",
+}
+
+
+def publisher(source: Source) -> str:
+    """Who to name when a source has no named people: the organisation or site the page gives
+    (with a well-known publisher's own spelling, "Medlineplus" -> "MedlinePlus"); if the page
+    gives none, the well-known publisher's name or the web address ("fda.gov"); never "Anon."."""
+    host = (urlsplit(source.url).hostname or "").removeprefix("www.")
+    known = next((name for domain, name in KNOWN_PUBLISHERS.items()
+                  if host == domain or host.endswith("." + domain)), "")
+    given = source.organisation or source.container
+    if given:
+        return known if known and given.lower() == known.lower() else given
+    return known or host or "Anon."
+
+
 def join_names(names: list[str], last_joiner: str) -> str:
     if len(names) <= 1:
         return "".join(names)
@@ -58,7 +85,7 @@ def join_names(names: list[str], last_joiner: str) -> str:
 
 def author_list(source: Source, style: str) -> str:
     if not source.authors:
-        return source.organisation or source.container or "Anon."
+        return publisher(source)
     people = source.authors
     if style == "APA":
         names = [apa_name(p) for p in people]
@@ -153,7 +180,7 @@ def in_text(source: Source, style: str, number: int) -> str:
         return f"[{number}]"
     year = year_or_nd(source)
     if not source.authors:
-        who = source.organisation or source.container or "Anon."
+        who = publisher(source)
     else:
         families = [split_name(p)[1] for p in source.authors]
         if len(families) == 1:
