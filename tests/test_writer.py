@@ -492,3 +492,17 @@ def test_a_number_already_shown_is_not_shown_again():
         {"value": "59.3%", "label": "hospitalisation protection, adults 65+", "fact_id": "F3"},
         {"value": "48.3%", "label": "hospitalisation protection, adults 65+", "fact_id": "F2"}])
     assert without_repeated_points(again, [first], log=lambda m: None) is None   # only one new number left
+
+
+def test_agenda_detail_skips_a_title_that_repeats_the_heading():
+    from pptagent.writer import agenda_detail
+    heading = "Global Coverage, Price Signals, and the New Border Toll"
+    titles = ["Global Coverage, Price Signals, and Border Toll", "Hedging Volumes and Voluntary-Market Demand"]
+    assert agenda_detail(titles, heading) == "Hedging Volumes and Voluntary-Market Demand"
+
+
+def test_rewritten_topic_titles_use_title_case():
+    from pptagent.factcheck import title_case
+    assert title_case("Carbon pricing: from nonbinding pledges to hard price signals") == \
+        "Carbon Pricing: From Nonbinding Pledges to Hard Price Signals"
+    assert title_case("how DreamerV3 uses symlog for CO2 data") == "How DreamerV3 Uses Symlog for CO2 Data"

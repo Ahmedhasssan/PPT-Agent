@@ -327,4 +327,24 @@ def rewrite_title(llm, slide: Slide, facts: dict[str, Fact], topic: bool = False
         title = llm.structured("lead", prompt, NewTitle, think=False, max_tokens=500, timeout=120).title.strip()
     except LLMError:
         return ""
+    if topic:
+        title = title_case(title)   # like the expert's other titles
     return title if 0 < len(title.split()) <= MAX_TITLE_WORDS else ""
+
+
+SMALL_WORDS = {"a", "an", "and", "as", "at", "but", "by", "for", "from", "in", "into", "of", "on", "or",
+               "the", "to", "vs", "versus", "via", "with"}
+
+
+def title_case(title: str) -> str:
+    """"Carbon pricing: from pledges to hard signals" -> "Carbon Pricing: From Pledges to Hard Signals".
+    Words already holding capitals ("CO2", "DreamerV3", "EU") stay as they are."""
+    words = title.split()
+    result = []
+    for position, word in enumerate(words):
+        starts_part = position == 0 or words[position - 1].endswith(":")
+        if any(c.isupper() for c in word) or (word.lower() in SMALL_WORDS and not starts_part):
+            result.append(word)
+        else:
+            result.append(word[:1].upper() + word[1:])
+    return " ".join(result)

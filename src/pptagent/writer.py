@@ -837,7 +837,7 @@ def write_deck(llm, plan: DeckPlan, facts: dict[str, Fact], sources: dict[str, S
     slides = [title]
     if len(covered) >= 2:   # an agenda of one item is not an agenda
         slides.append(Slide(kind="agenda", title=AGENDA_TITLE,
-                            bullets=[Bullet(text=name, fact_ids=[], detail=agenda_detail(titles), section=number)
+                            bullets=[Bullet(text=name, fact_ids=[], detail=agenda_detail(titles, name), section=number)
                                      for number, name, titles in covered]))
     slides += body
     if takeaways:
@@ -859,7 +859,7 @@ def refresh_agenda(deck: Deck) -> Deck:
         if slide.kind == "section" and slide.section and slide.section not in titles:
             continue   # a divider for a part that has no slides left
         if slide.kind == "agenda":
-            items = [item.model_copy(update={"detail": agenda_detail(titles[item.section])})
+            items = [item.model_copy(update={"detail": agenda_detail(titles[item.section], item.text)})
                      for item in slide.bullets if not item.section or item.section in titles]
             if len(items) < 2:
                 continue
@@ -868,9 +868,12 @@ def refresh_agenda(deck: Deck) -> Deck:
     return deck.model_copy(update={"slides": slides})
 
 
-def agenda_detail(titles: list[str]) -> str:
-    """What one part of the deck covers, for its agenda line: its first slide titles, shortened."""
-    return " · ".join(fit_words(title, 7) for title in titles[:AGENDA_DETAILS])
+def agenda_detail(titles: list[str], heading: str = "") -> str:
+    """What one part of the deck covers, for its agenda line: its first slide titles, shortened,
+    leaving out a title that only repeats the part's own heading."""
+    heading_words = claim_words(heading)
+    useful = [title for title in titles if not (heading_words and similar(claim_words(title), heading_words))]
+    return " · ".join(fit_words(title, 7) for title in useful[:AGENDA_DETAILS])
 
 
 def fit_words(text: str, limit: int) -> str:
