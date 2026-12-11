@@ -7,6 +7,21 @@ Status: **M1** (foundation), **M2** (research with citations), **M3** (slides an
 **M4** (charts, diagrams, licensed photos), **M5** (labelled AI illustrations, picture
 editing) and **M6** (independent fact-check, visual review, review.md) are done. `pptagent make "topic"` goes from a topic to a cited deck in about 8 minutes.
 
+## Hardware
+
+Built and tested on:
+
+| | |
+|---|---|
+| Computer | Mac Studio (2026) |
+| Chip | Apple M5 Max |
+| CPU | 18 cores (6 Super + 12 Performance) |
+| GPU | 40 cores (Metal) |
+| Memory | 48 GB unified memory |
+| OS | macOS 27 |
+
+All AI models run locally on this machine. A Mac with less memory works with smaller models.
+
 ## Setup
 
 ```bash
