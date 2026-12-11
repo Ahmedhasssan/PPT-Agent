@@ -13,7 +13,7 @@ Built and tested on:
 
 | | |
 |---|---|
-| Computer | Mac Studio (2026) |
+| Computer | Mac Studio |
 | Chip | Apple M5 Max |
 | CPU | 18 cores (6 Super + 12 Performance) |
 | GPU | 40 cores (Metal) |
